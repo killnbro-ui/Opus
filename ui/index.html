@@ -879,11 +879,18 @@ function discordFlow() {
            <input class="field" id="dcId" value="${esc(s.discord_client_id || "")}" placeholder="Discord Application ID" autocomplete="off" />
          </div>
        </details>`
-    : `<div style="font-size:12px;color:var(--muted);line-height:1.5">
-         1. Open <a href="https://discord.com/developers/applications" target="_blank" style="color:var(--blue)">discord.com/developers/applications</a> and click <b>New Application</b> (name it <b>Opus</b>).<br>
-         2. Copy the <b>Application ID</b> and paste it below:
+    : `<div style="display:flex;flex-direction:column;gap:8px">
+         <button class="btn pri" id="dcAutoLink" type="button" style="justify-content:center;width:100%">Link Discord in 1 Click (Auto-Get App ID)</button>
+         <div id="dcAutoMsg" style="font-size:12px;color:var(--muted);line-height:1.45">
+           Opens Discord in your browser, finds or creates your <b>Opus</b> app automatically, and fills the Application ID for you.
+         </div>
        </div>
-       <input class="field" id="dcId" value="${esc(s.discord_client_id || "")}" placeholder="Discord Application ID (e.g. 1234567890123456789)" autocomplete="off" />`;
+       <details style="font-size:12px;color:var(--muted)">
+         <summary style="cursor:pointer;user-select:none">Or paste Application ID manually</summary>
+         <div style="margin-top:8px">
+           <input class="field" id="dcId" value="${esc(s.discord_client_id || "")}" placeholder="Discord Application ID (e.g. 1234567890123456789)" autocomplete="off" />
+         </div>
+       </details>`;
   const body = openModal(
     "Discord Activity (Rich Presence)",
     `<div style="color:var(--muted);font-size:13px;line-height:1.5">
@@ -914,6 +921,44 @@ function discordFlow() {
       }},
     ]
   );
+  let dcPoll = null;
+  const autoBtn = $("#dcAutoLink", body);
+  if (autoBtn) {
+    autoBtn.addEventListener("click", async () => {
+      const msg = $("#dcAutoMsg", body);
+      autoBtn.disabled = true;
+      autoBtn.textContent = "Opening Discord…";
+      try {
+        const r = await api("/api/discord/auto-link", { method: "POST", body: JSON.stringify({ browser: "brave" }) });
+        if (msg) msg.textContent = `Sign into Discord in ${r.browser || "your browser"} — Opus will grab or create your Application ID automatically…`;
+        autoBtn.textContent = "Waiting for Discord sign-in…";
+        const prevId = (S.lib.settings && S.lib.settings.discord_client_id) || "";
+        clearInterval(dcPoll);
+        dcPoll = setInterval(async () => {
+          if (!document.body.contains(autoBtn)) { clearInterval(dcPoll); return; }
+          try {
+            await loadLibrary();
+            const newId = (S.lib.settings && S.lib.settings.discord_client_id) || "";
+            if (newId && newId !== prevId) {
+              clearInterval(dcPoll);
+              const idEl = $("#dcId", body);
+              if (idEl) idEl.value = newId;
+              const conn = await api("/api/discord/settings", { method: "POST", body: JSON.stringify({ discord_rpc: true, discord_client_id: newId }) });
+              S.discordConnected = !!conn.connected;
+              updateBar();
+              syncDiscord();
+              closeModal();
+              toast("Discord linked! Listening Activity is live.");
+            }
+          } catch (e) {}
+        }, 1500);
+      } catch (err) {
+        autoBtn.disabled = false;
+        autoBtn.textContent = "Link Discord in 1 Click (Auto-Get App ID)";
+        if (msg) msg.textContent = "Error: " + err.message;
+      }
+    });
+  }
   api("/api/discord/status").then((st) => {
     const el = $("#dcStat", body);
     if (!el) return;

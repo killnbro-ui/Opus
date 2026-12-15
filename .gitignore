@@ -9,3 +9,5 @@ deno.exe
 *.zip
 .DS_Store
 Thumbs.db
+yt_login_profile/
+discord_login_profile/

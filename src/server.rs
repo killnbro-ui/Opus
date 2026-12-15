@@ -65,6 +65,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/discord/status", get(api_discord_status))
         .route("/api/discord/presence", post(api_discord_presence))
         .route("/api/discord/settings", post(api_discord_settings))
+        .route("/api/discord/auto-link", post(api_discord_auto_link))
         .route("/api/account/youtube", post(api_yt_connect).delete(api_yt_disconnect))
         .route("/api/account/youtube/brave-login", post(api_yt_brave_login))
         .route("/api/account/youtube/cancel-login", post(api_yt_cancel_login))
@@ -629,6 +630,18 @@ async fn api_discord_presence(State(st): State<Arc<AppState>>, Json(body): Json<
     .await
     .unwrap_or_else(|_| json!({ "connected": false, "error": "Discord task failed" }));
     Json(res)
+}
+
+
+async fn api_discord_auto_link(State(st): State<Arc<AppState>>, body: Option<Json<Value>>) -> impl IntoResponse {
+    let browser = body
+        .as_ref()
+        .and_then(|b| b.get("browser").and_then(|v| v.as_str()))
+        .unwrap_or("brave");
+    match st.yt_auth.start_discord_link(browser, st.store.clone()) {
+        Ok(name) => (StatusCode::OK, Json(json!({ "ok": true, "browser": name }))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
+    }
 }
 
 async fn api_discord_settings(State(st): State<Arc<AppState>>, Json(body): Json<Value>) -> Json<Value> {

@@ -437,6 +437,168 @@ impl YouTubeAuth {
 
     /// YouTube Music home with the account's own recommendations.
     /// Returns (quick_picks, other shelves). "Quick picks" is YTM's personalised song list.
+
+    async fn cdp_get_discord_app_id(ws_url: &str) -> Result<Option<String>, String> {
+        let (mut ws, _) = connect_async(ws_url).await.map_err(|e| e.to_string())?;
+        let js = r#"(async () => {
+            try {
+                const m = location.pathname.match(/\/developers\/applications\/(\d{17,20})/);
+                if (m) return m[1];
+                let raw = null;
+                try { raw = window.localStorage && window.localStorage.getItem("token"); } catch (e) {}
+                if (!raw) {
+                    try {
+                        const f = document.createElement("iframe");
+                        f.style.display = "none";
+                        document.body.appendChild(f);
+                        raw = f.contentWindow && f.contentWindow.localStorage && f.contentWindow.localStorage.getItem("token");
+                        f.remove();
+                    } catch (e) {}
+                }
+                if (!raw) return "";
+                const tok = String(raw).replace(/^"|"$/g, "").trim();
+                if (tok.length < 20) return "";
+                const r = await fetch("/api/v9/applications?with_team_applications=true", {
+                    headers: { "Authorization": tok }
+                });
+                if (!r.ok) return "";
+                const apps = await r.json();
+                if (Array.isArray(apps)) {
+                    const existing = apps.find(a => a && a.id && /^opus$/i.test(String(a.name || "").trim()));
+                    if (existing) return String(existing.id);
+                }
+                const cr = await fetch("/api/v9/applications", {
+                    method: "POST",
+                    headers: { "Authorization": tok, "Content-Type": "application/json" },
+                    body: JSON.stringify({ name: "Opus" })
+                });
+                if (cr.ok) {
+                    const created = await cr.json();
+                    if (created && created.id) return String(created.id);
+                }
+                return "";
+            } catch (e) {
+                return "";
+            }
+        })()"#;
+        let req = json!({
+            "id": 2,
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": js,
+                "awaitPromise": true,
+                "returnByValue": true
+            }
+        });
+        ws.send(Message::Text(req.to_string())).await.map_err(|e| e.to_string())?;
+        while let Some(Ok(msg)) = ws.next().await {
+            if let Message::Text(txt) = msg {
+                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                    if val.get("id").and_then(|v| v.as_i64()) == Some(2) {
+                        let s = val.pointer("/result/result/value")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if s.len() >= 17 && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit()) {
+                            return Ok(Some(s));
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// 1-click Discord link: opens Discord Developer Portal in Brave/Edge/Chrome,
+    /// waits for sign-in, finds or creates the "Opus" Discord Application automatically,
+    /// and saves its Application ID into library.json.
+    pub fn start_discord_link(&self, preferred: &str, store: Arc<LibraryStore>) -> Result<String, String> {
+        self.cancel_login();
+        let (browser_name, exe) = Self::find_browser(preferred)
+            .ok_or_else(|| "No supported Chromium browser (Brave, Edge, Chrome) found on this PC.".to_string())?;
+
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .map(|l| l.local_addr().unwrap().port())
+            .map_err(|e| e.to_string())?;
+
+        let profile_dir = self.app_dir.join("discord_login_profile");
+        let _ = std::fs::create_dir_all(&profile_dir);
+
+        let mut child = Command::new(&exe)
+            .arg(format!("--remote-debugging-port={}", port))
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg("--new-window")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-blink-features=AutomationControlled")
+            .arg("https://discord.com/developers/applications")
+            .spawn()
+            .map_err(|e| format!("Failed to open {}: {}", browser_name, e))?;
+
+        let pid = child.id();
+        *self.child_pid.lock().unwrap() = pid;
+        self.cancel_flag.store(false, Ordering::SeqCst);
+
+        let cancel = self.cancel_flag.clone();
+        let child_pid = self.child_pid.clone();
+        let http = self.http.clone();
+
+        tokio::spawn(async move {
+            let re_url_id = regex::Regex::new(r"/developers/applications/(\d{17,20})").ok();
+            let list_url = format!("http://127.0.0.1:{}/json", port);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+
+            while std::time::Instant::now() < deadline && !cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
+                let Ok(resp) = http.get(&list_url).timeout(std::time::Duration::from_secs(2)).send().await else {
+                    continue;
+                };
+                let Ok(tabs) = resp.json::<Vec<Value>>().await else {
+                    continue;
+                };
+                for tab in tabs {
+                    let turl = tab.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    if !turl.contains("discord.com/developers") {
+                        continue;
+                    }
+                    // Direct URL match if user clicked an app
+                    let mut found_id: Option<String> = re_url_id
+                        .as_ref()
+                        .and_then(|re| re.captures(turl))
+                        .and_then(|c| c.get(1))
+                        .map(|m| m.as_str().to_string());
+
+                    if found_id.is_none() {
+                        if let Some(ws_url) = tab.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
+                            if let Ok(Some(id)) = Self::cdp_get_discord_app_id(ws_url).await {
+                                found_id = Some(id);
+                            }
+                        }
+                    }
+
+                    if let Some(app_id) = found_id {
+                        store.update(|lib| {
+                            lib.settings.discord_client_id = app_id.clone();
+                            lib.settings.discord_rpc = true;
+                        });
+                        let _ = child.kill().await;
+                        *child_pid.lock().unwrap() = None;
+                        return;
+                    }
+                }
+            }
+            let _ = child.kill().await;
+            *child_pid.lock().unwrap() = None;
+        });
+
+        Ok(browser_name)
+    }
+
     pub async fn fetch_music_home(&self) -> Result<(Vec<Track>, Vec<(String, Vec<Track>)>), String> {
         self.cookie_header().ok_or("Not connected to YouTube")?;
         if self.verify_session().await == Some(false) {
