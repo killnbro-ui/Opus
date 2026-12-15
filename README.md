@@ -2,6 +2,13 @@
 
 A fast, ad-free **YouTube Music desktop player for Windows** built in **Rust** (`axum` + `wry` / `tao` native WebView2).
 
+## Download & Install (Windows)
+
+No compiling needed — download the latest installer from the **[Releases](https://github.com/killnbro-ui/Opus/releases/latest)** page:
+
+1. Download **`Opus-Setup.exe`** (Windows installer with Start Menu & Desktop shortcut, no Admin/UAC prompt required) — or **`Opus.exe`** for a standalone portable binary.
+2. Run **`Opus-Setup.exe`** and launch **Opus**.
+
 ## Features
 
 - **Borderless Liquid Glass UI** — Frameless Windows window with integrated glass window controls, full-bleed frosted top & bottom bars, and Dark / Light themes.
