@@ -1,0 +1,10 @@
+/target/
+/downloads/
+youtube_cookies.txt
+library.json
+opus.log
+yt-dlp.exe
+deno.exe
+*.zip
+.DS_Store
+Thumbs.db
