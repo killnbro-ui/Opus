@@ -1,0 +1,4 @@
+-keep class com.opus.music.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
