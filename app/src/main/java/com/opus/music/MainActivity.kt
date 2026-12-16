@@ -1,7 +1,9 @@
 package com.opus.music
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -111,7 +113,7 @@ class MainActivity : ComponentActivity() {
         val app = application as OpusApp
         store = app.store
         innerTube = app.innerTube
-        player = PlayerController(applicationContext, innerTube, store, LyricsRepository(innerTube.http), app.trackRegistry)
+        player = app.playerController
 
         setContent {
             val lib by store.state.collectAsState()
@@ -130,7 +132,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        player.release()
+        // Keep OpusApp.playerController alive so sleep timer & SponsorBlock keep working in background
         super.onDestroy()
     }
 }
@@ -185,6 +187,7 @@ private fun OpusMobileApp(
     val listenTogether = remember(innerTube) { ListenTogetherManager(innerTube.http) }
     val roomState by listenTogether.state.collectAsState()
     var listenTogetherOpen by remember { mutableStateOf(false) }
+    var userSheetOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(listenTogether) {
         listenTogether.onToast = { msg -> player.showToast(msg) }
@@ -193,12 +196,17 @@ private fun OpusMobileApp(
                 val curTrack = player.ui.value.currentTrack
                 if (curTrack?.id != payload.track.id) {
                     player.playList(listOf(payload.track), 0)
-                }
-                if (kotlin.math.abs(player.ui.value.positionMs - payload.positionMs) > 2500L) {
-                    player.seekTo(payload.positionMs)
-                }
-                if (player.ui.value.isPlaying != payload.isPlaying) {
-                    player.togglePlayPause()
+                    if (payload.positionMs > 3000L) {
+                        kotlinx.coroutines.delay(1400L)
+                        player.seekTo(payload.positionMs)
+                    }
+                } else {
+                    if (kotlin.math.abs(player.ui.value.positionMs - payload.positionMs) > 3000L) {
+                        player.seekTo(payload.positionMs)
+                    }
+                    if (player.ui.value.isPlaying != payload.isPlaying) {
+                        player.togglePlayPause()
+                    }
                 }
             }
         }
@@ -386,9 +394,7 @@ private fun OpusMobileApp(
                     }
                 },
                 onGoHome = {
-                    openedPlaylistId = null
-                    openedCollection = null
-                    navTab = 0
+                    userSheetOpen = true
                 },
                 onOpenListenTogether = { listenTogetherOpen = true },
                 listenTogetherConnected = roomState.inRoom,
@@ -416,6 +422,10 @@ private fun OpusMobileApp(
                             store.createPlaylistWithTracks(name, tracks)
                             player.showToast("Saved '$name' to Library")
                         },
+                        onDownloadAll = { tracks -> player.downloadPlaylist(tracks) },
+                        downloadProgress = ui.playlistDownloadProgress,
+                        onPlayNext = { t -> player.playNextInQueue(t) },
+                        onAddToQueue = { t -> player.addToQueue(t) },
                         bottomPadding = bottomPad
                     )
                 } else if (activePl != null) {
@@ -433,6 +443,10 @@ private fun OpusMobileApp(
                             openedPlaylistId = null
                             player.showToast("Deleted '${activePl.name}'")
                         },
+                        onDownloadAll = { tracks -> player.downloadPlaylist(tracks) },
+                        downloadProgress = ui.playlistDownloadProgress,
+                        onPlayNext = { t -> player.playNextInQueue(t) },
+                        onAddToQueue = { t -> player.addToQueue(t) },
                         bottomPadding = bottomPad
                     )
                 } else when (navTab) {
@@ -482,6 +496,10 @@ private fun OpusMobileApp(
                         },
                         onOpenListenTogether = { listenTogetherOpen = true },
                         onBucketOpenChange = { libraryBucketOpen = it },
+                        onDownloadAll = { tracks -> player.downloadPlaylist(tracks) },
+                        downloadProgress = ui.playlistDownloadProgress,
+                        onPlayNext = { t -> player.playNextInQueue(t) },
+                        onAddToQueue = { t -> player.addToQueue(t) },
                         bottomPadding = bottomPad
                     )
                     3 -> SettingsContent(
@@ -511,6 +529,25 @@ private fun OpusMobileApp(
                         onClearHistory = {
                             store.clearHistory()
                             player.showToast("History cleared")
+                        },
+                        sleepTimerLabel = ui.sleepTimerLabel,
+                        onSetSleepTimer = { mins -> player.setSleepTimerMinutes(mins) },
+                        onOpenSystemEqualizer = {
+                            try {
+                                val eqIntent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appContext.packageName)
+                                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                                    val sid = (appContext.applicationContext as? OpusApp)?.activeAudioSessionId ?: 0
+                                    if (sid > 0) putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sid)
+                                }
+                                if (eqIntent.resolveActivity(appContext.packageManager) != null) {
+                                    appContext.startActivity(eqIntent)
+                                } else {
+                                    player.showToast("No system equalizer app found on this device")
+                                }
+                            } catch (_: Throwable) {
+                                player.showToast("Couldn't open system equalizer")
+                            }
                         },
                         onClearDownloads = {
                             store.clearDownloads()
@@ -751,6 +788,53 @@ private fun OpusMobileApp(
                 },
                 onShowToast = { player.showToast(it) },
                 onBack = { listenTogetherOpen = false }
+            )
+        }
+
+        // User Profile & YouTube Account Quick Sheet (opened from top-left avatar button)
+        AnimatedVisibility(
+            visible = userSheetOpen,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(180))
+        ) {
+            UserAccountSheet(
+                lib = lib,
+                onDismiss = { userSheetOpen = false },
+                onLinkYouTube = {
+                    userSheetOpen = false
+                    showYtLogin = true
+                },
+                onUnlinkYouTube = {
+                    store.updateSettings { it.copy(ytCookies = "") }
+                    player.showToast("YouTube unlinked")
+                },
+                onPickAvatar = { avatarPicker.launch("image/*") },
+                onResetAvatar = {
+                    appContext.filesDir.listFiles()?.filter { it.name.startsWith("profile_avatar_") }?.forEach { it.delete() }
+                    store.updateSettings { it.copy(profileAvatarPath = "") }
+                    player.showToast("Reset to Opus logo")
+                },
+                onUpdateDisplayName = { newName ->
+                    val clean = newName.trim().take(28)
+                    store.updateSettings { it.copy(listenTogetherName = clean) }
+                    player.showToast(if (clean.isNotBlank()) "Name set to $clean" else "Name reset")
+                },
+                onOpenListenTogether = {
+                    userSheetOpen = false
+                    listenTogetherOpen = true
+                },
+                onOpenLibrary = {
+                    userSheetOpen = false
+                    openedPlaylistId = null
+                    openedCollection = null
+                    navTab = 2
+                },
+                onOpenSettings = {
+                    userSheetOpen = false
+                    openedPlaylistId = null
+                    openedCollection = null
+                    navTab = 3
+                }
             )
         }
 
@@ -1048,5 +1132,313 @@ private fun OpusStartupSplash(onFinished: () -> Unit) {
                 scaleY = scaleAnim.value
             }
         )
+    }
+}
+
+@Composable
+private fun UserAccountSheet(
+    lib: LibraryData,
+    onDismiss: () -> Unit,
+    onLinkYouTube: () -> Unit,
+    onUnlinkYouTube: () -> Unit,
+    onPickAvatar: () -> Unit,
+    onResetAvatar: () -> Unit,
+    onUpdateDisplayName: (String) -> Unit,
+    onOpenListenTogether: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val colors = LocalOpusColors.current
+    val settings = lib.settings
+    val ytLinked = settings.ytCookies.isNotBlank()
+    val customAvatar = settings.profileAvatarPath.takeIf { it.isNotBlank() && File(it).exists() }
+    val displayName = settings.listenTogetherName.trim().ifBlank { "Opus User" }
+    var editingName by remember { mutableStateOf(false) }
+    var nameDraft by remember(settings.listenTogetherName) { mutableStateOf(settings.listenTogetherName) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable(onClick = onDismiss)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(colors.surface)
+                .border(1.dp, colors.glassRim, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clickable(enabled = false) {}
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            // Drag pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.muted.copy(alpha = 0.45f))
+            )
+
+            // Profile Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(58.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(onClick = onPickAvatar)
+                ) {
+                    if (customAvatar != null) {
+                        AsyncImage(
+                            model = File(customAvatar),
+                            contentDescription = "Profile photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable {
+                            nameDraft = settings.listenTogetherName
+                            editingName = !editingName
+                        }
+                    ) {
+                        Text(
+                            displayName,
+                            color = colors.text,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "Edit name",
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Text(
+                            "Change photo",
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable(onClick = onPickAvatar)
+                        )
+                        if (customAvatar != null) {
+                            Text("·", color = colors.muted, fontSize = 12.sp)
+                            Text(
+                                "Reset",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clickable(onClick = onResetAvatar)
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = colors.muted, modifier = Modifier.size(22.dp))
+                }
+            }
+
+            if (editingName) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { if (it.length <= 28) nameDraft = it },
+                        singleLine = true,
+                        placeholder = { Text("Your display name", color = colors.muted, fontSize = 13.sp) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accent)
+                            .clickable {
+                                onUpdateDisplayName(nameDraft)
+                                editingName = false
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            "Save",
+                            color = if (colors.isDark) Color(0xFF0A0A0E) else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // YouTube Music Account Card
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(RoundedCornerShape(20.dp))
+                    .padding(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (ytLinked) Color(0x2234D399) else colors.accent.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            if (ytLinked) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                            contentDescription = null,
+                            tint = if (ytLinked) Color(0xFF34D399) else colors.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = if (ytLinked) "YouTube Music linked" else "Link YouTube Music",
+                            color = colors.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (ytLinked) "Personalized Home mixes & playlists active" else "Sign in for personalized mixes, likes & playlists",
+                            color = colors.muted,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (ytLinked) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.glassTop)
+                                .clickable(onClick = onLinkYouTube)
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Text("Re-link account", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x28FF5A5F))
+                                .clickable(onClick = onUnlinkYouTube)
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Text("Unlink", color = Color(0xFFFF6B70), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.accent)
+                                .clickable(onClick = onLinkYouTube)
+                                .padding(vertical = 11.dp)
+                        ) {
+                            Text(
+                                "Sign in with YouTube Music",
+                                color = if (colors.isDark) Color(0xFF0A0A0E) else Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Quick Library Stats
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(
+                    lib.liked.size.toString() to "Liked",
+                    lib.playlists.size.toString() to "Playlists",
+                    lib.downloads.size.toString() to "Offline"
+                ).forEach { (count, label) ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .liquidGlass(RoundedCornerShape(16.dp))
+                            .clickable(onClick = onOpenLibrary)
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Text(count, color = colors.accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(label, color = colors.muted, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            // Quick Shortcuts
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .liquidGlass(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenListenTogether)
+                        .padding(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Rounded.Groups, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Group Play", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .liquidGlass(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenSettings)
+                        .padding(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Settings", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }

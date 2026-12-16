@@ -62,6 +62,10 @@ fun LibraryContent(
     onImportSpotify: () -> Unit,
     onOpenListenTogether: () -> Unit = {},
     onBucketOpenChange: (Boolean) -> Unit = {},
+    onDownloadAll: ((List<Track>) -> Unit)? = null,
+    downloadProgress: String? = null,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
@@ -111,6 +115,10 @@ fun LibraryContent(
             onPlayAll = { if (tracks.isNotEmpty()) onPlayList(tracks, 0) },
             onShufflePlay = { if (tracks.isNotEmpty()) onPlayList(tracks, tracks.indices.random()) },
             onPlayTrack = { list, idx -> onPlayList(list, idx) },
+            onDownloadAll = if (activeBucket != "downloaded") onDownloadAll else null,
+            downloadProgress = downloadProgress,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
             bottomPadding = bottomPadding
         )
         return
@@ -547,6 +555,10 @@ private fun MirrorGlassCollectionScaffold(
     secondaryActionIcon: ImageVector? = null,
     secondaryActionLabel: String = "",
     onSecondaryAction: (() -> Unit)? = null,
+    onDownloadAll: ((List<Track>) -> Unit)? = null,
+    downloadProgress: String? = null,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
@@ -730,6 +742,28 @@ private fun MirrorGlassCollectionScaffold(
                                     Text("Play", color = Color(0xFF111111), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
 
+                                if (onDownloadAll != null && tracks.isNotEmpty()) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                            .clickable(enabled = downloadProgress == null) { onDownloadAll(tracks) }
+                                    ) {
+                                        if (downloadProgress != null) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Download, contentDescription = "Download all offline", tint = Color.White, modifier = Modifier.size(21.dp))
+                                        }
+                                    }
+                                }
+
                                 if (secondaryActionIcon != null && onSecondaryAction != null) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -743,6 +777,15 @@ private fun MirrorGlassCollectionScaffold(
                                         Icon(secondaryActionIcon, contentDescription = secondaryActionLabel, tint = Color.White, modifier = Modifier.size(21.dp))
                                     }
                                 }
+                            }
+                            if (!downloadProgress.isNullOrBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = downloadProgress,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -803,7 +846,12 @@ private fun MirrorGlassCollectionScaffold(
                 }
             } else {
                 itemsIndexed(filteredTracks) { idx, t ->
-                    TrackRow(t, isCurrent = t.id == currentTrackId) {
+                    TrackRow(
+                        track = t,
+                        isCurrent = t.id == currentTrackId,
+                        onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
+                        onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } }
+                    ) {
                         onPlayTrack(filteredTracks, idx)
                     }
                 }
@@ -873,6 +921,10 @@ fun PlaylistDetailContent(
     onPlayList: (List<Track>, Int) -> Unit,
     onShufflePlay: (List<Track>) -> Unit,
     onDeletePlaylist: () -> Unit,
+    onDownloadAll: ((List<Track>) -> Unit)? = null,
+    downloadProgress: String? = null,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     MirrorGlassCollectionScaffold(
@@ -891,6 +943,10 @@ fun PlaylistDetailContent(
         secondaryActionIcon = Icons.Rounded.DeleteOutline,
         secondaryActionLabel = "Delete playlist",
         onSecondaryAction = onDeletePlaylist,
+        onDownloadAll = onDownloadAll,
+        downloadProgress = downloadProgress,
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
         bottomPadding = bottomPadding
     )
 }
@@ -909,6 +965,10 @@ fun BrowseCollectionContent(
     onPlayList: (List<Track>, Int) -> Unit,
     onShufflePlay: (List<Track>) -> Unit,
     onSaveAsPlaylist: (String, List<Track>) -> Unit,
+    onDownloadAll: ((List<Track>) -> Unit)? = null,
+    downloadProgress: String? = null,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val kindLabel = item.kind.replaceFirstChar { it.uppercase() }
@@ -929,6 +989,10 @@ fun BrowseCollectionContent(
         secondaryActionIcon = Icons.Rounded.PlaylistAdd,
         secondaryActionLabel = "Save as playlist",
         onSecondaryAction = if (tracks.isNotEmpty()) ({ onSaveAsPlaylist(item.title, tracks) }) else null,
+        onDownloadAll = onDownloadAll,
+        downloadProgress = downloadProgress,
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
         bottomPadding = bottomPadding
     )
 }

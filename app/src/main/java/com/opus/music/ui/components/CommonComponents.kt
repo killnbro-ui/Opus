@@ -7,17 +7,27 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,28 +101,41 @@ fun OpusTopBar(
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .padding(horizontal = 2.dp, vertical = 4.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(34.dp)
-                .liquidGlass(CircleShape)
-                .clickable(onClick = onGoHome)
-        ) {
-            val customAvatar = profileAvatarPath.takeIf { it.isNotBlank() && File(it).exists() }
-            if (customAvatar != null) {
-                AsyncImage(
-                    model = File(customAvatar),
-                    contentDescription = "Profile",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().clip(CircleShape)
-                )
-            } else if (themeMode == 2) {
-                PinkHeart(size = 24.dp)
-            } else {
-                Image(
-                    painter = painterResource(R.drawable.opus_logo),
-                    contentDescription = "Opus",
-                    modifier = Modifier.size(22.dp)
+        Box(modifier = Modifier.size(36.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .align(Alignment.Center)
+                    .liquidGlass(CircleShape)
+                    .clickable(onClick = onGoHome)
+            ) {
+                val customAvatar = profileAvatarPath.takeIf { it.isNotBlank() && File(it).exists() }
+                if (customAvatar != null) {
+                    AsyncImage(
+                        model = File(customAvatar),
+                        contentDescription = "Profile",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                    )
+                } else if (themeMode == 2) {
+                    PinkHeart(size = 24.dp)
+                } else {
+                    Image(
+                        painter = painterResource(R.drawable.opus_logo),
+                        contentDescription = "Opus",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            if (ytLinked) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .align(Alignment.BottomEnd)
+                        .clip(CircleShape)
+                        .background(Color(0xFF34D399))
+                        .border(1.5.dp, colors.bg, CircleShape)
                 )
             }
         }
@@ -167,6 +190,8 @@ fun OpusTopBar(
 fun TrackRow(
     track: Track,
     isCurrent: Boolean,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val colors = LocalOpusColors.current
@@ -205,9 +230,43 @@ fun TrackRow(
         }
         if (track.durationStr.isNotBlank()) {
             Text(track.durationStr, color = colors.muted, fontSize = 12.sp)
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
         }
-        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.muted, modifier = Modifier.size(20.dp))
+        if (onPlayNext != null || onAddToQueue != null) {
+            var menuExpanded by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = colors.muted, modifier = Modifier.size(19.dp))
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    if (onPlayNext != null) {
+                        DropdownMenuItem(
+                            text = { Text("Play next") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onPlayNext()
+                            }
+                        )
+                    }
+                    if (onAddToQueue != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add to queue") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToQueue()
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.muted, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

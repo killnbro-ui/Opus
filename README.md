@@ -12,7 +12,7 @@ A fast, lightweight, ad-free **YouTube Music** player for Android (Android 6.0+ 
 
 ## Changelog
 
-### v1.0.6
+### v1.0.7
 - Added real-time **Liquid Glass** engine (Android 13+ AGSL refraction + frosted fallback) with toggle and Clear ↔ Tinted slider.
 - Replaced Christmas theme with a pure-black **AMOLED** theme (`#000000`).
 - Added **Custom Accent Color** picker (8 swatches + Hue / Saturation / Brightness sliders + Reset).
@@ -30,10 +30,12 @@ Push to the dedicated **`android`** branch on `killnbro-ui/Opus` (keeps the Wind
 
 ```powershell
 git add .
-git commit -m "Release Opus Android v1.0.6"
+git commit -m "Release Opus Android v1.0.7"
 git push origin android
 ```
 
-GitHub Actions (`.github/workflows/build-apk.yml`) automatically builds **`Opus-Android.apk`** and publishes release **`android-v1.0.6`** using `RELEASE_NOTES.md`.
+GitHub Actions (`.github/workflows/build-apk.yml`) automatically builds **`Opus-Android.apk`** and publishes release **`android-v1.0.7`** using `RELEASE_NOTES.md`.
 
 > **Signing tip:** Keep `OPUS_KEYSTORE_BASE64` (plus `OPUS_KEYSTORE_PASS`, `OPUS_KEY_ALIAS`, `OPUS_KEY_PASS`) configured in **GitHub → Settings → Secrets and variables → Actions** so existing users can update in-place without uninstalling.
+
+- **Audio & Playback**: 5-band built-in Equalizer + presets + Bass Boost + System EQ launcher, Volume Normalization, Gapless playback, Crossfade (`0–12s`), Sleep Timer with fade-out, Queue management (Play Next, Add to Queue, reorder/remove), and one-tap Offline Playlist downloads.

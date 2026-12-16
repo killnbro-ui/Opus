@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opus.music.model.AppSettings
 import com.opus.music.model.LibraryData
+import com.opus.music.player.AudioEffectsManager
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.colorToHex
 import com.opus.music.ui.theme.liquidGlass
@@ -139,12 +142,16 @@ fun SettingsContent(
     onUnlinkYouTube: () -> Unit,
     onClearHistory: () -> Unit,
     onClearDownloads: () -> Unit,
+    sleepTimerLabel: String = "",
+    onSetSleepTimer: (Int) -> Unit = {},
+    onOpenSystemEqualizer: () -> Unit = {},
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
     val uriHandler = LocalUriHandler.current
     val settings = lib.settings
     var confirm by remember { mutableStateOf<String?>(null) } // "history" | "downloads" | "unlink"
+    var showSleepDialog by remember { mutableStateOf(false) }
     val downloadsBytes = remember(lib.downloads) {
         lib.downloads.sumOf { t -> t.localFile?.let { File(it).length() } ?: 0L }
     }
@@ -333,17 +340,201 @@ fun SettingsContent(
         }
 
         item {
-            SettingsSection("Playback") {
+            SettingsSection("Playback & Audio") {
+                SettingSwitchRow(
+                    Icons.Rounded.AllInclusive, "Gapless playback",
+                    "Pre-buffer next track for seamless album transitions",
+                    settings.gaplessPlayback
+                ) { v -> onUpdateSettings { it.copy(gaplessPlayback = v) } }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Crossfade", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s",
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Slider(
+                        value = settings.crossfadeSeconds.toFloat(),
+                        onValueChange = { v -> onUpdateSettings { it.copy(crossfadeSeconds = v.roundToInt().coerceIn(0, 12)) } },
+                        valueRange = 0f..12f,
+                        steps = 5,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.accent,
+                            activeTrackColor = colors.accent,
+                            inactiveTrackColor = colors.glassRim
+                        )
+                    )
+                }
+
+                SettingSwitchRow(
+                    Icons.Rounded.VolumeUp, "Volume normalization",
+                    "Keep loudness consistent across quiet and loud tracks",
+                    settings.volumeNormalization
+                ) { v -> onUpdateSettings { it.copy(volumeNormalization = v) } }
+
+                SettingRow(
+                    icon = Icons.Rounded.Bedtime,
+                    title = "Sleep timer",
+                    subtitle = if (sleepTimerLabel.isNotBlank()) "Active · $sleepTimerLabel remaining" else "Auto-pause playback after a set duration",
+                    onClick = { showSleepDialog = true },
+                    trailing = {
+                        Text(
+                            if (sleepTimerLabel.isNotBlank()) sleepTimerLabel else "Off",
+                            color = if (sleepTimerLabel.isNotBlank()) colors.accent else colors.muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                )
+
                 SettingSwitchRow(
                     Icons.Rounded.Subtitles, "Lyrics",
                     "Fetch synced lyrics for the playing song",
                     settings.lyricsEnabled
                 ) { v -> onUpdateSettings { it.copy(lyricsEnabled = v) } }
+
                 SettingSwitchRow(
                     Icons.Rounded.GraphicEq, "Skip non-music segments",
                     "SponsorBlock: skips intros, sponsors and silence",
                     settings.sponsorBlock
                 ) { v -> onUpdateSettings { it.copy(sponsorBlock = v) } }
+            }
+        }
+
+        item {
+            SettingsSection("Equalizer") {
+                SettingSwitchRow(
+                    Icons.Rounded.Equalizer, "Built-in equalizer",
+                    "5-band graphic EQ + bass boost (works on all headphones)",
+                    settings.eqEnabled
+                ) { v -> onUpdateSettings { it.copy(eqEnabled = v) } }
+
+                if (settings.eqEnabled) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize()
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        // Presets horizontal row
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            AudioEffectsManager.PRESETS.forEach { (presetName, presetBands) ->
+                                val sel = settings.eqPreset.equals(presetName, ignoreCase = true)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (sel) colors.accent else colors.glassTop)
+                                        .clickable {
+                                            onUpdateSettings {
+                                                it.copy(eqPreset = presetName, eqBands = presetBands)
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        presetName,
+                                        color = if (sel) (if (colors.isDark) Color(0xFF0A0A0E) else Color.White) else colors.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // 5 Band Sliders
+                        AudioEffectsManager.BAND_LABELS.forEachIndexed { idx, freqLabel ->
+                            val mb = settings.eqBands.getOrElse(idx) { 0 }
+                            val db = mb / 100f
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(freqLabel, color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(42.dp))
+                                Slider(
+                                    value = mb.toFloat(),
+                                    onValueChange = { v ->
+                                        val updated = settings.eqBands.toMutableList()
+                                        while (updated.size < 5) updated.add(0)
+                                        updated[idx] = v.roundToInt().coerceIn(-1200, 1200)
+                                        onUpdateSettings { it.copy(eqPreset = "Custom", eqBands = updated) }
+                                    },
+                                    valueRange = -1200f..1200f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = colors.accent,
+                                        activeTrackColor = colors.accent,
+                                        inactiveTrackColor = colors.glassRim
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = String.format("%+.0fdB", db),
+                                    color = colors.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.width(40.dp)
+                                )
+                            }
+                        }
+
+                        // Bass Boost Slider
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Bass", color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(42.dp))
+                            Slider(
+                                value = settings.bassBoostStrength.toFloat(),
+                                onValueChange = { v ->
+                                    onUpdateSettings { it.copy(bassBoostStrength = v.roundToInt().coerceIn(0, 1000)) }
+                                },
+                                valueRange = 0f..1000f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = colors.accent,
+                                    activeTrackColor = colors.accent,
+                                    inactiveTrackColor = colors.glassRim
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${(settings.bassBoostStrength / 10)}%",
+                                color = colors.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(40.dp)
+                            )
+                        }
+                    }
+                }
+
+                SettingRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "Device system equalizer",
+                    subtitle = "Open your phone's native Dolby / Dirac / EQ panel",
+                    onClick = onOpenSystemEqualizer,
+                    trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.muted) }
+                )
             }
         }
 
@@ -451,6 +642,46 @@ fun SettingsContent(
             },
             dismissButton = {
                 TextButton(onClick = { confirm = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("Sleep timer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        0 to "Off",
+                        10 to "10 minutes",
+                        15 to "15 minutes",
+                        30 to "30 minutes",
+                        45 to "45 minutes",
+                        60 to "60 minutes",
+                        -1 to "End of current track"
+                    ).forEach { (mins, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.glassTop)
+                                .clickable {
+                                    onSetSleepTimer(mins)
+                                    showSleepDialog = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                        ) {
+                            Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(label, color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSleepDialog = false }) { Text("Close") }
             }
         )
     }

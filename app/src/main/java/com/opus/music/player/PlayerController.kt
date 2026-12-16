@@ -46,7 +46,10 @@ data class PlayerUiState(
     val lyrics: LyricsResult? = null,
     val lyricsLines: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val sleepTimerEndMs: Long = 0L, // 0=off, -1=end of track, >0=epoch ms
+    val sleepTimerLabel: String = "",
+    val playlistDownloadProgress: String? = null
 )
 
 /**
@@ -92,6 +95,11 @@ class PlayerController(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (_ui.value.sleepTimerEndMs == -1L && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                controller?.pause()
+                _ui.value = _ui.value.copy(sleepTimerEndMs = 0L, sleepTimerLabel = "")
+                showToast("Sleep timer paused playback")
+            }
             controller?.let { handleTransition(it, mediaItem) }
         }
 
@@ -162,12 +170,36 @@ class PlayerController(
                     if (dur > 15_000L && cur.lyrics != null && !cur.lyrics.synced && cur.lyrics.plain.isNotBlank() && cur.durationMs != dur) {
                         updatedLines = lyricsRepo.buildAutoSyncedLines(cur.lyrics.plain, dur)
                     }
+                    // Update Sleep Timer countdown & smooth fade-out pause
+                    var sleepEnd = cur.sleepTimerEndMs
+                    var sleepLbl = cur.sleepTimerLabel
+                    if (sleepEnd > 0L) {
+                        val leftMs = sleepEnd - System.currentTimeMillis()
+                        if (leftMs <= 0L) {
+                            mc.pause()
+                            mc.volume = 1f
+                            sleepEnd = 0L
+                            sleepLbl = ""
+                            showToast("Sleep timer paused playback")
+                        } else {
+                            if (leftMs <= 3000L && mc.isPlaying) {
+                                mc.volume = (leftMs / 3000f).coerceIn(0.05f, 1f)
+                            }
+                            val totalSec = (leftMs + 999L) / 1000L
+                            sleepLbl = String.format("%d:%02d", totalSec / 60L, totalSec % 60L)
+                        }
+                    } else if (sleepEnd == -1L) {
+                        sleepLbl = "End of track"
+                    }
+
                     _ui.value = cur.copy(
                         positionMs = pos,
                         durationMs = if (dur > 0L) dur else cur.durationMs,
                         isPlaying = mc.isPlaying,
                         qualityLabel = quality,
-                        lyricsLines = updatedLines
+                        lyricsLines = updatedLines,
+                        sleepTimerEndMs = sleepEnd,
+                        sleepTimerLabel = sleepLbl
                     )
                     if (store.state.value.settings.sponsorBlock && sponsorSegments.isNotEmpty()) {
                         val posSec = pos / 1000.0
@@ -352,6 +384,169 @@ class PlayerController(
         val next = (_ui.value.repeatMode + 1) % 3
         _ui.value = _ui.value.copy(repeatMode = next)
         withController { it.repeatMode = repeatFromUi(next) }
+    }
+
+    fun playNextInQueue(track: Track) {
+        withController { mc ->
+            if (mc.mediaItemCount == 0) {
+                playList(listOf(track), 0)
+                return@withController
+            }
+            registry[track.id] = track
+            val item = track.toMediaItem(store.findOffline(track.id)?.localFile)
+            val insertIdx = (mc.currentMediaItemIndex + 1).coerceIn(0, mc.mediaItemCount)
+            mc.addMediaItem(insertIdx, item)
+            syncQueue(mc)
+            showToast("Playing next: ${track.title}")
+        }
+    }
+
+    fun addToQueue(track: Track) {
+        withController { mc ->
+            if (mc.mediaItemCount == 0) {
+                playList(listOf(track), 0)
+                return@withController
+            }
+            registry[track.id] = track
+            val item = track.toMediaItem(store.findOffline(track.id)?.localFile)
+            mc.addMediaItem(item)
+            syncQueue(mc)
+            showToast("Added to queue: ${track.title}")
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        withController { mc ->
+            if (fromIndex == toIndex) return@withController
+            if (fromIndex !in 0 until mc.mediaItemCount || toIndex !in 0 until mc.mediaItemCount) return@withController
+            mc.moveMediaItem(fromIndex, toIndex)
+            syncQueue(mc)
+        }
+    }
+
+    fun removeQueueItem(index: Int) {
+        withController { mc ->
+            if (index !in 0 until mc.mediaItemCount) return@withController
+            mc.removeMediaItem(index)
+            syncQueue(mc)
+        }
+    }
+
+    /** minutes: 0 = Off, -1 = End of current track, >0 = countdown in minutes. */
+    fun setSleepTimerMinutes(minutes: Int) {
+        when {
+            minutes == 0 -> {
+                withController { it.volume = 1f }
+                _ui.value = _ui.value.copy(sleepTimerEndMs = 0L, sleepTimerLabel = "")
+                showToast("Sleep timer off")
+            }
+            minutes < 0 -> {
+                _ui.value = _ui.value.copy(sleepTimerEndMs = -1L, sleepTimerLabel = "End of track")
+                showToast("Sleep timer: end of current track")
+            }
+            else -> {
+                val end = System.currentTimeMillis() + minutes * 60_000L
+                _ui.value = _ui.value.copy(sleepTimerEndMs = end, sleepTimerLabel = "${minutes}:00")
+                showToast("Sleep timer set for $minutes min")
+            }
+        }
+    }
+
+    fun downloadPlaylist(tracks: List<Track>, title: String = "Playlist") {
+        val pendingTracks = tracks.filter { store.findOffline(it.id) == null }
+        if (pendingTracks.isEmpty()) {
+            showToast("All tracks in $title are already saved offline")
+            return
+        }
+        showToast("Saving ${pendingTracks.size} tracks offline…")
+        scope.launch(Dispatchers.IO) {
+            var saved = 0
+            val total = pendingTracks.size
+            for ((idx, track) in pendingTracks.withIndex()) {
+                withContext(Dispatchers.Main) {
+                    _ui.value = _ui.value.copy(playlistDownloadProgress = "Saving ${idx + 1}/$total…")
+                }
+                if (downloadTrackBlocking(track)) saved++
+            }
+            withContext(Dispatchers.Main) {
+                _ui.value = _ui.value.copy(playlistDownloadProgress = null)
+                showToast("Saved $saved/$total tracks offline")
+            }
+        }
+    }
+
+    private suspend fun downloadTrackBlocking(track: Track): Boolean {
+        val tmp = File(store.downloadsDir, "${track.id}.tmp")
+        return try {
+            val stream = innerTube.extractAudio(track.id, cookies = store.state.value.settings.ytCookies)
+                ?: return false
+            val ext = if (stream.mimeType.contains("mp4", ignoreCase = true)) "m4a" else "webm"
+            val dest = File(store.downloadsDir, "${track.id}.$ext")
+            store.downloadsDir.mkdirs()
+
+            val dlClient = innerTube.http.newBuilder()
+                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+
+            val chunkSize = 2L * 1024L * 1024L
+            var offset = 0L
+            var totalLen = -1L
+            tmp.outputStream().use { out ->
+                while (true) {
+                    val end = if (totalLen > 0) min(offset + chunkSize - 1, totalLen - 1) else offset + chunkSize - 1
+                    val req = Request.Builder()
+                        .url(stream.audioUrl)
+                        .header("User-Agent", stream.userAgent)
+                        .header("Range", "bytes=$offset-$end")
+                        .build()
+                    var chunkBytes = 0L
+                    var isFullResponse = false
+                    dlClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 416) {
+                            totalLen = offset
+                            return@use
+                        }
+                        if (!resp.isSuccessful) return false
+                        if (resp.code == 200) {
+                            isFullResponse = true
+                        } else {
+                            val cr = resp.header("Content-Range") ?: ""
+                            val slash = cr.lastIndexOf('/')
+                            if (slash > 0) {
+                                cr.substring(slash + 1).trim().toLongOrNull()?.let { totalLen = it }
+                            }
+                        }
+                        resp.body?.byteStream()?.use { input ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                chunkBytes += n
+                            }
+                        }
+                    }
+                    if (isFullResponse || chunkBytes == 0L) break
+                    offset += chunkBytes
+                    if (totalLen > 0 && offset >= totalLen) break
+                }
+            }
+            if (tmp.length() < 8_192L) {
+                tmp.delete()
+                return false
+            }
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            store.addDownload(track.copy(localFile = dest.absolutePath))
+            true
+        } catch (_: Exception) {
+            tmp.delete()
+            false
+        }
     }
 
     fun downloadTrack(track: Track) {

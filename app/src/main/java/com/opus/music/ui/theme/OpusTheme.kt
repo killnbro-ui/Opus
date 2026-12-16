@@ -4,8 +4,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.opus.music.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -98,6 +105,34 @@ fun colorToHex(color: Color): String {
     return String.format("#%02X%02X%02X", r, g, b)
 }
 
+
+val OpusIosFontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold)
+)
+
+private val defaultTypo = Typography()
+
+val OpusTypography = Typography(
+    displayLarge = defaultTypo.displayLarge.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.5).sp),
+    displayMedium = defaultTypo.displayMedium.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.4).sp),
+    displaySmall = defaultTypo.displaySmall.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.3).sp),
+    headlineLarge = defaultTypo.headlineLarge.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.4).sp),
+    headlineMedium = defaultTypo.headlineMedium.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.3).sp),
+    headlineSmall = defaultTypo.headlineSmall.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.25).sp),
+    titleLarge = defaultTypo.titleLarge.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.25).sp),
+    titleMedium = defaultTypo.titleMedium.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.15).sp),
+    titleSmall = defaultTypo.titleSmall.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.1).sp),
+    bodyLarge = defaultTypo.bodyLarge.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.15).sp),
+    bodyMedium = defaultTypo.bodyMedium.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.1).sp),
+    bodySmall = defaultTypo.bodySmall.copy(fontFamily = OpusIosFontFamily, letterSpacing = 0.sp),
+    labelLarge = defaultTypo.labelLarge.copy(fontFamily = OpusIosFontFamily, letterSpacing = (-0.1).sp),
+    labelMedium = defaultTypo.labelMedium.copy(fontFamily = OpusIosFontFamily, letterSpacing = 0.sp),
+    labelSmall = defaultTypo.labelSmall.copy(fontFamily = OpusIosFontFamily, letterSpacing = 0.1.sp)
+)
+
 val LocalOpusColors = staticCompositionLocalOf { DarkGlassColors }
 
 /**
@@ -153,6 +188,6 @@ fun OpusTheme(
         )
     }
     CompositionLocalProvider(LocalOpusColors provides glass) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, typography = OpusTypography, content = content)
     }
 }

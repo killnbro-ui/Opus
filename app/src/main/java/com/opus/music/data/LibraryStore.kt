@@ -9,10 +9,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LibraryStore(private val context: Context) {
     private val file = File(context.filesDir, "opus_library.json")
     val downloadsDir: File = File(context.filesDir, "downloads").apply { mkdirs() }
+
+    private val stateLock = Any()
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "opus-library-io").apply { isDaemon = true }
+    }
+    private val pendingWrite = AtomicBoolean(false)
 
     private val _state = MutableStateFlow(loadFromDisk())
     val state: StateFlow<LibraryData> = _state.asStateFlow()
@@ -54,9 +62,33 @@ class LibraryStore(private val context: Context) {
         }
     }
 
-    @Synchronized
-    private fun save(data: LibraryData) {
-        _state.value = data
+    /**
+     * Atomically updates in-memory state under [stateLock] and schedules a coalesced,
+     * serialized disk write on [ioExecutor] so UI frames are never blocked and concurrent
+     * mutations never race or lose updates.
+     */
+    private fun mutate(transform: (LibraryData) -> LibraryData): LibraryData {
+        val next = synchronized(stateLock) {
+            val updated = transform(_state.value)
+            _state.value = updated
+            updated
+        }
+        schedulePersist()
+        return next
+    }
+
+    private fun schedulePersist() {
+        if (pendingWrite.compareAndSet(false, true)) {
+            ioExecutor.execute {
+                while (pendingWrite.compareAndSet(true, false)) {
+                    val snapshot = synchronized(stateLock) { _state.value }
+                    writeToDisk(snapshot)
+                }
+            }
+        }
+    }
+
+    private fun writeToDisk(data: LibraryData) {
         try {
             val countsObj = JSONObject()
             for ((k, v) in data.playCounts) {
@@ -73,111 +105,128 @@ class LibraryStore(private val context: Context) {
             }
             val tmp = File(context.filesDir, "opus_library.json.tmp")
             tmp.writeText(root.toString())
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
         } catch (_: Exception) {}
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val cur = _state.value
-        save(cur.copy(settings = transform(cur.settings)))
+        mutate { cur -> cur.copy(settings = transform(cur.settings)) }
     }
 
     fun toggleLike(track: Track): Boolean {
-        val cur = _state.value
-        val exists = cur.liked.any { it.id == track.id }
-        val updated = if (exists) cur.liked.filterNot { it.id == track.id } else listOf(track) + cur.liked
-        save(cur.copy(liked = updated))
-        return !exists
+        var nowLiked = false
+        mutate { cur ->
+            val exists = cur.liked.any { it.id == track.id }
+            nowLiked = !exists
+            val updated = if (exists) cur.liked.filterNot { it.id == track.id } else listOf(track) + cur.liked
+            cur.copy(liked = updated)
+        }
+        return nowLiked
     }
 
     fun isLiked(id: String): Boolean = _state.value.liked.any { it.id == id }
 
     fun addHistory(track: Track) {
-        val cur = _state.value
-        val dedup = listOf(track) + cur.history.filterNot { it.id == track.id }
-        val updatedCounts = LinkedHashMap(cur.playCounts)
-        val prev = updatedCounts[track.id] ?: 0
-        updatedCounts[track.id] = prev + 1
-        save(cur.copy(history = dedup.take(80), playCounts = updatedCounts))
+        mutate { cur ->
+            val dedup = listOf(track) + cur.history.filterNot { it.id == track.id }
+            val updatedCounts = LinkedHashMap(cur.playCounts)
+            val prev = updatedCounts[track.id] ?: 0
+            updatedCounts[track.id] = prev + 1
+            cur.copy(history = dedup.take(80), playCounts = updatedCounts)
+        }
     }
 
     fun clearHistory() {
-        save(_state.value.copy(history = emptyList(), playCounts = emptyMap()))
+        mutate { cur -> cur.copy(history = emptyList(), playCounts = emptyMap()) }
     }
 
     fun addRecentSearch(query: String) {
         val q = query.trim()
         if (q.length < 2) return
-        val cur = _state.value
-        val updated = (listOf(q) + cur.recentSearches.filterNot { it.equals(q, ignoreCase = true) }).take(12)
-        save(cur.copy(recentSearches = updated))
+        mutate { cur ->
+            val updated = (listOf(q) + cur.recentSearches.filterNot { it.equals(q, ignoreCase = true) }).take(12)
+            cur.copy(recentSearches = updated)
+        }
     }
 
     fun removeRecentSearch(query: String) {
-        val cur = _state.value
-        save(cur.copy(recentSearches = cur.recentSearches.filterNot { it.equals(query, ignoreCase = true) }))
+        mutate { cur ->
+            cur.copy(recentSearches = cur.recentSearches.filterNot { it.equals(query, ignoreCase = true) })
+        }
     }
 
     fun clearRecentSearches() {
-        save(_state.value.copy(recentSearches = emptyList()))
+        mutate { cur -> cur.copy(recentSearches = emptyList()) }
     }
 
     fun clearDownloads() {
-        val cur = _state.value
-        cur.downloads.forEach { t -> t.localFile?.let { File(it).delete() } }
-        downloadsDir.listFiles()?.forEach { it.delete() }
-        save(cur.copy(downloads = emptyList()))
+        var pathsToDelete: List<String> = emptyList()
+        mutate { cur ->
+            pathsToDelete = cur.downloads.mapNotNull { it.localFile }
+            cur.copy(downloads = emptyList())
+        }
+        ioExecutor.execute {
+            pathsToDelete.forEach { runCatching { File(it).delete() } }
+            downloadsDir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
     }
 
     fun addDownload(track: Track) {
-        val cur = _state.value
-        val updated = listOf(track) + cur.downloads.filterNot { it.id == track.id }
-        save(cur.copy(downloads = updated))
+        mutate { cur ->
+            val updated = listOf(track) + cur.downloads.filterNot { it.id == track.id }
+            cur.copy(downloads = updated)
+        }
     }
 
     fun removeDownload(id: String) {
-        val cur = _state.value
-        cur.downloads.find { it.id == id }?.localFile?.let { File(it).delete() }
-        save(cur.copy(downloads = cur.downloads.filterNot { it.id == id }))
+        var pathToDelete: String? = null
+        mutate { cur ->
+            pathToDelete = cur.downloads.find { it.id == id }?.localFile
+            cur.copy(downloads = cur.downloads.filterNot { it.id == id })
+        }
+        pathToDelete?.let { path ->
+            ioExecutor.execute { runCatching { File(path).delete() } }
+        }
     }
 
     fun findOffline(id: String): Track? =
         _state.value.downloads.find { it.id == id && it.localFile != null && File(it.localFile).exists() }
 
     fun createPlaylist(name: String, initialTrack: Track? = null): Playlist {
-        val cur = _state.value
         val pl = Playlist(
             id = UUID.randomUUID().toString().take(8),
             name = name.trim().ifBlank { "My Playlist" },
             tracks = if (initialTrack != null) listOf(initialTrack) else emptyList()
         )
-        save(cur.copy(playlists = listOf(pl) + cur.playlists))
+        mutate { cur -> cur.copy(playlists = listOf(pl) + cur.playlists) }
         return pl
     }
 
     fun createPlaylistWithTracks(name: String, tracks: List<Track>): Playlist {
-        val cur = _state.value
         val pl = Playlist(
             id = UUID.randomUUID().toString().take(8),
             name = name.trim().ifBlank { "Imported Playlist" },
             tracks = tracks.distinctBy { it.id }
         )
-        save(cur.copy(playlists = listOf(pl) + cur.playlists))
+        mutate { cur -> cur.copy(playlists = listOf(pl) + cur.playlists) }
         return pl
     }
 
     fun addTrackToPlaylist(playlistId: String, track: Track) {
-        val cur = _state.value
-        val updated = cur.playlists.map { pl ->
-            if (pl.id == playlistId && pl.tracks.none { it.id == track.id }) {
-                pl.copy(tracks = pl.tracks + track)
-            } else pl
+        mutate { cur ->
+            val updated = cur.playlists.map { pl ->
+                if (pl.id == playlistId && pl.tracks.none { it.id == track.id }) {
+                    pl.copy(tracks = pl.tracks + track)
+                } else pl
+            }
+            cur.copy(playlists = updated)
         }
-        save(cur.copy(playlists = updated))
     }
 
     fun deletePlaylist(playlistId: String) {
-        val cur = _state.value
-        save(cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId }))
+        mutate { cur -> cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId }) }
     }
 }

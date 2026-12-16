@@ -1,5 +1,18 @@
 package com.opus.music.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+
 import android.content.Context
 import android.media.AudioManager
 import android.os.Build
@@ -9,12 +22,13 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -195,10 +209,10 @@ private fun Material3ExpressivePlayer(
                 .fillMaxSize()
                 .padding(horizontal = 22.dp, vertical = 10.dp)
         ) {
-            // Top bar
+            // Top bar (swipe down to go back)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().swipeDownToDismiss(onClose)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -243,9 +257,14 @@ private fun Material3ExpressivePlayer(
 
             Spacer(Modifier.weight(0.7f))
 
-            // Large Rounded Square Album Art
-            Box(
-                contentAlignment = Alignment.Center,
+            // Large Rounded Square Album Art (swipe up/down = track, left/right = seek)
+            ArtworkSwipeContainer(
+                trackId = track.id,
+                positionMs = ui.positionMs,
+                durationMs = ui.durationMs,
+                onNext = { player.playNext() },
+                onPrev = { player.playPrev() },
+                onSeek = { player.seekTo(it) },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AsyncImage(
@@ -635,31 +654,65 @@ private fun BlurLiquidGlassPlayer(
                 )
         )
 
-        // Layer 2: Seamless alpha-masked sharp full-bleed album art melting organically into Layer 1 (ZERO hard seam!)
-        AsyncImage(
-            model = artUrl,
-            contentDescription = track.title,
-            contentScale = ContentScale.Crop,
+        var blurSwipeDir by remember { mutableIntStateOf(1) } // 1=up/next, -1=down/prev
+        var blurDragY by remember { mutableFloatStateOf(0f) }
+        val smoothBlurDragY by animateFloatAsState(
+            targetValue = blurDragY,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+            label = "blur_art_drag_y"
+        )
+
+        // Layer 2: Seamless alpha-masked sharp full-bleed album art with buttery-smooth directional slide
+        AnimatedContent(
+            targetState = artUrl,
+            transitionSpec = {
+                val dir = if (blurSwipeDir >= 0) 1 else -1
+                (slideInVertically(tween(380, easing = FastOutSlowInEasing)) { (it * 0.72f * dir).toInt() } +
+                    fadeIn(tween(280, easing = FastOutSlowInEasing)) +
+                    scaleIn(tween(380, easing = FastOutSlowInEasing), initialScale = 0.94f))
+                    .togetherWith(
+                        slideOutVertically(tween(320, easing = FastOutSlowInEasing)) { (-it * 0.65f * dir).toInt() } +
+                            fadeOut(tween(240)) +
+                            scaleOut(tween(320, easing = FastOutSlowInEasing), targetScale = 0.94f)
+                    )
+            },
+            label = "blur_glass_art_transition",
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.75f)
                 .align(Alignment.TopCenter)
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.68f),
-                            0.09f to Color.Black,
-                            0.56f to Color.Black,
-                            0.78f to Color.Black.copy(alpha = 0.48f),
-                            0.92f to Color.Black.copy(alpha = 0.12f),
-                            1.0f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
+                .graphicsLayer {
+                    translationY = smoothBlurDragY
+                    val p = (kotlin.math.abs(smoothBlurDragY) / 220f).coerceIn(0f, 1f)
+                    val s = 1f - p * 0.04f
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - p * 0.18f
                 }
-        )
+        ) { targetUrl ->
+            AsyncImage(
+                model = targetUrl,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.68f),
+                                0.09f to Color.Black,
+                                0.56f to Color.Black,
+                                0.78f to Color.Black.copy(alpha = 0.48f),
+                                0.92f to Color.Black.copy(alpha = 0.12f),
+                                1.0f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            )
+        }
 
         // Subtle legibility gradient right behind the title/lyrics band
         Box(
@@ -676,18 +729,43 @@ private fun BlurLiquidGlassPlayer(
                 )
         )
 
-        // Top drag handle pill (tap to dismiss)
-        Box(
+        // Artwork Swipe Zone (sits below top dismiss handle and above bottom controls)
+        ArtworkSwipeContainer(
+            trackId = track.id,
+            positionMs = ui.positionMs,
+            durationMs = ui.durationMs,
+            onNext = { blurSwipeDir = 1; player.playNext() },
+            onPrev = { blurSwipeDir = -1; player.playPrev() },
+            onSeek = { player.seekTo(it) },
+            onVerticalDragProgress = { dy -> blurDragY = dy },
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.56f)
                 .statusBarsPadding()
-                .padding(top = 10.dp)
-                .width(42.dp)
-                .height(4.5.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(Color.White.copy(alpha = 0.55f))
-                .clickable(onClick = onClose)
+                .padding(top = 64.dp)
         )
+
+        // Top Dismiss Region (swipe down or tap anywhere in the top handle band to go back)
+        Box(
+            contentAlignment = Alignment.TopCenter,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(68.dp)
+                .clickable(onClick = onClose)
+                .swipeDownToDismiss(onClose)
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .width(42.dp)
+                    .height(4.5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.58f))
+            )
+        }
 
         // Bottom Controls Column
         Column(
@@ -837,7 +915,7 @@ private fun BlurLiquidGlassPlayer(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                IconButton(onClick = { player.playPrev() }, modifier = Modifier.size(54.dp)) {
+                IconButton(onClick = { blurSwipeDir = -1; player.playPrev() }, modifier = Modifier.size(54.dp)) {
                     Icon(Icons.Rounded.FastRewind, contentDescription = "Previous", tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(38.dp))
                 }
                 Box(
@@ -858,7 +936,7 @@ private fun BlurLiquidGlassPlayer(
                         )
                     }
                 }
-                IconButton(onClick = { player.playNext() }, modifier = Modifier.size(54.dp)) {
+                IconButton(onClick = { blurSwipeDir = 1; player.playNext() }, modifier = Modifier.size(54.dp)) {
                     Icon(Icons.Rounded.FastForward, contentDescription = "Next", tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(38.dp))
                 }
             }
@@ -1004,6 +1082,7 @@ private fun ClassicNowPlayingView(
 ) {
     val colors = LocalOpusColors.current
     val settings = lib.settings
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -1050,7 +1129,7 @@ private fun ClassicNowPlayingView(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().swipeDownToDismiss(onClose)
             ) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close", tint = colors.text, modifier = Modifier.size(30.dp))
@@ -1066,11 +1145,23 @@ private fun ClassicNowPlayingView(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.2.sp
                     )
-                    if (ui.qualityLabel.isNotBlank()) {
-                        Text(ui.qualityLabel, color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    val subLabel = listOfNotNull(
+                        ui.qualityLabel.takeIf { it.isNotBlank() },
+                        ui.sleepTimerLabel.takeIf { it.isNotBlank() }?.let { "Sleep: $it" }
+                    ).joinToString(" • ")
+                    if (subLabel.isNotBlank()) {
+                        Text(subLabel, color = if (ui.sleepTimerLabel.isNotBlank()) colors.accent else colors.text, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showSleepTimerDialog = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Rounded.Bedtime,
+                            contentDescription = "Sleep Timer",
+                            tint = if (ui.sleepTimerLabel.isNotBlank()) colors.accent else colors.text,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                     IconButton(onClick = onCyclePlayerStyle, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Rounded.Style,
@@ -1105,8 +1196,13 @@ private fun ClassicNowPlayingView(
                             verticalArrangement = Arrangement.SpaceEvenly,
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            ArtworkSwipeContainer(
+                                trackId = track.id,
+                                positionMs = ui.positionMs,
+                                durationMs = ui.durationMs,
+                                onNext = { player.playNext() },
+                                onPrev = { player.playPrev() },
+                                onSeek = { player.seekTo(it) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp)
@@ -1239,8 +1335,20 @@ private fun ClassicNowPlayingView(
                                         )
                                         Text(qTrack.channel, color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    if (qTrack.durationStr.isNotBlank()) {
-                                        Text(qTrack.durationStr, color = colors.muted, fontSize = 12.sp)
+                                    if (idx > 0) {
+                                        IconButton(onClick = { player.moveQueueItem(idx, idx - 1) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", tint = colors.muted, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (idx < ui.queue.lastIndex) {
+                                        IconButton(onClick = { player.moveQueueItem(idx, idx + 1) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", tint = colors.muted, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (ui.queue.size > 1 && !isCur) {
+                                        IconButton(onClick = { player.removeQueueItem(idx) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = colors.muted, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
                             }
@@ -1338,6 +1446,53 @@ private fun ClassicNowPlayingView(
                 }
             }
         }
+
+        if (showSleepTimerDialog) {
+            val sleepOptions = listOf(
+                0 to "Off",
+                10 to "10 minutes",
+                15 to "15 minutes",
+                30 to "30 minutes",
+                45 to "45 minutes",
+                60 to "60 minutes",
+                -1 to "End of current track"
+            )
+            AlertDialog(
+                onDismissRequest = { showSleepTimerDialog = false },
+                title = { Text("Sleep timer", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (ui.sleepTimerLabel.isNotBlank()) {
+                            Text(
+                                "Active: ${ui.sleepTimerLabel}",
+                                color = colors.accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(bottom = 6.dp)
+                            )
+                        }
+                        sleepOptions.forEach { (mins, label) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        player.setSleepTimerMinutes(mins)
+                                        showSleepTimerDialog = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(label, color = colors.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSleepTimerDialog = false }) { Text("Close") }
+                }
+            )
+        }
     }
 }
 
@@ -1377,5 +1532,196 @@ private fun GlassTinyChip(label: String, active: Boolean, onClick: () -> Unit) {
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium
         )
+    }
+}
+
+private fun Modifier.swipeDownToDismiss(onDismiss: () -> Unit): Modifier =
+    this.pointerInput(Unit) {
+        var totalDown = 0f
+        detectVerticalDragGestures(
+            onDragStart = { totalDown = 0f },
+            onDragEnd = {
+                if (totalDown > 48f) onDismiss()
+                totalDown = 0f
+            },
+            onDragCancel = { totalDown = 0f },
+            onVerticalDrag = { change, dragAmount ->
+                change.consume()
+                totalDown += dragAmount
+            }
+        )
+    }
+
+/**
+ * Shared artwork swipe gesture container for all Now Playing UI styles (Classic, M3 Expressive, Blur Glass):
+ * - Vertical swipe up/down -> Next / Previous track
+ * - Horizontal swipe left/right -> Playback seek scrub with live floating preview pill
+ */
+@Composable
+private fun ArtworkSwipeContainer(
+    trackId: String,
+    positionMs: Long,
+    durationMs: Long,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onVerticalDragProgress: ((Float) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit = {}
+) {
+    var gestureAxis by remember { mutableIntStateOf(0) } // 0=none, 1=vertical, 2=horizontal
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var lastSwipeDir by remember { mutableIntStateOf(1) } // 1=up/next, -1=down/prev
+    var scrubStartMs by remember { mutableLongStateOf(0L) }
+    var scrubTargetMs by remember { mutableLongStateOf(0L) }
+    val latestPosMs by rememberUpdatedState(positionMs)
+    val latestDurMs by rememberUpdatedState(durationMs)
+
+    // Silky 1-to-1 damped finger tracking while dragging vertically; snaps back softly if cancelled
+    val targetDragOffsetY = if (gestureAxis == 1) (dragY * 0.72f).coerceIn(-220f, 220f) else 0f
+    LaunchedEffect(targetDragOffsetY) {
+        onVerticalDragProgress?.invoke(targetDragOffsetY)
+    }
+    val animOffsetY by animateFloatAsState(
+        targetValue = targetDragOffsetY,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "art_drag_y"
+    )
+    val dragProgress = (kotlin.math.abs(animOffsetY) / 220f).coerceIn(0f, 1f)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.pointerInput(trackId) {
+            detectDragGestures(
+                onDragStart = {
+                    gestureAxis = 0
+                    dragX = 0f
+                    dragY = 0f
+                    scrubStartMs = latestPosMs
+                    scrubTargetMs = latestPosMs
+                },
+                onDragEnd = {
+                    if (gestureAxis == 1) {
+                        if (dragY < -80f) {
+                            lastSwipeDir = 1
+                            onNext()
+                        } else if (dragY > 80f) {
+                            lastSwipeDir = -1
+                            onPrev()
+                        }
+                    } else if (gestureAxis == 2 && kotlin.math.abs(dragX) > 18f) {
+                        onSeek(scrubTargetMs)
+                    }
+                    gestureAxis = 0
+                    dragX = 0f
+                    dragY = 0f
+                    onVerticalDragProgress?.invoke(0f)
+                },
+                onDragCancel = {
+                    gestureAxis = 0
+                    dragX = 0f
+                    dragY = 0f
+                    onVerticalDragProgress?.invoke(0f)
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    dragX += dragAmount.x
+                    dragY += dragAmount.y
+                    if (gestureAxis == 0) {
+                        val ax = kotlin.math.abs(dragX)
+                        val ay = kotlin.math.abs(dragY)
+                        if (ax > 16f || ay > 16f) {
+                            gestureAxis = if (ay >= ax) 1 else 2
+                        }
+                    }
+                    if (gestureAxis == 2) {
+                        val dur = latestDurMs.coerceAtLeast(1L)
+                        val spanMs = dur.coerceAtMost(90_000L)
+                        val frac = dragX / size.width.coerceAtLeast(1).toFloat()
+                        scrubTargetMs = (scrubStartMs + (frac * spanMs).toLong()).coerceIn(0L, dur)
+                    }
+                }
+            )
+        }
+    ) {
+        AnimatedContent(
+            targetState = trackId,
+            transitionSpec = {
+                val dir = if (lastSwipeDir >= 0) 1 else -1
+                (slideInVertically(tween(380, easing = FastOutSlowInEasing)) { (it * 0.85f * dir).toInt() } +
+                    fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                    scaleIn(tween(380, easing = FastOutSlowInEasing), initialScale = 0.92f))
+                    .togetherWith(
+                        slideOutVertically(tween(320, easing = FastOutSlowInEasing)) { (-it * 0.85f * dir).toInt() } +
+                            fadeOut(tween(220)) +
+                            scaleOut(tween(320, easing = FastOutSlowInEasing), targetScale = 0.92f)
+                    )
+            },
+            label = "art_track_transition",
+            modifier = Modifier.graphicsLayer {
+                translationY = animOffsetY
+                val scale = 1f - dragProgress * 0.05f
+                scaleX = scale
+                scaleY = scale
+                alpha = 1f - dragProgress * 0.20f
+            }
+        ) { _ ->
+            Box(contentAlignment = Alignment.Center) {
+                content()
+            }
+        }
+        if (gestureAxis == 1 && kotlin.math.abs(dragY) > 28f) {
+            val isNext = dragY < 0f
+            val ready = kotlin.math.abs(dragY) >= 80f
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = if (ready) 0.76f else 0.52f))
+                    .border(1.dp, Color.White.copy(alpha = if (ready) 0.36f else 0.18f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
+            ) {
+                Icon(
+                    if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (isNext) "Next track" else "Previous track",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        } else if (gestureAxis == 2 && kotlin.math.abs(dragX) > 18f) {
+            val deltaSec = (scrubTargetMs - scrubStartMs) / 1000L
+            val sign = if (deltaSec >= 0L) "+" else ""
+            val targetLabel = InnerTubeClient.formatDuration(scrubTargetMs / 1000L).ifEmpty { "0:00" }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.76f))
+                    .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
+            ) {
+                Icon(
+                    if (deltaSec >= 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "${sign}${deltaSec}s  ·  $targetLabel",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
     }
 }

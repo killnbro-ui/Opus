@@ -152,7 +152,14 @@ data class AppSettings(
     val profileAvatarPath: String = "",
     val liquidGlassEnabled: Boolean = true,
     val liquidGlassTint: Float = 0.36f,
-    val accentColorHex: String = ""
+    val accentColorHex: String = "",
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "Flat",
+    val eqBands: List<Int> = listOf(0, 0, 0, 0, 0),
+    val bassBoostStrength: Int = 0,
+    val volumeNormalization: Boolean = false,
+    val gaplessPlayback: Boolean = true,
+    val crossfadeSeconds: Int = 0
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("themeMode", themeMode)
@@ -169,6 +176,13 @@ data class AppSettings(
         put("liquidGlassEnabled", liquidGlassEnabled)
         put("liquidGlassTint", liquidGlassTint.toDouble())
         put("accentColorHex", accentColorHex)
+        put("eqEnabled", eqEnabled)
+        put("eqPreset", eqPreset)
+        put("eqBands", JSONArray().apply { eqBands.forEach { put(it) } })
+        put("bassBoostStrength", bassBoostStrength)
+        put("volumeNormalization", volumeNormalization)
+        put("gaplessPlayback", gaplessPlayback)
+        put("crossfadeSeconds", crossfadeSeconds)
     }
 
     companion object {
@@ -178,6 +192,12 @@ data class AppSettings(
                 o.optInt("themeMode", 0).coerceIn(0, 3)
             } else {
                 if (o.optBoolean("darkTheme", true)) 0 else 1
+            }
+            val bandsArr = o.optJSONArray("eqBands")
+            val parsedBands = if (bandsArr != null && bandsArr.length() == 5) {
+                List(5) { idx -> bandsArr.optInt(idx, 0).coerceIn(-1200, 1200) }
+            } else {
+                listOf(0, 0, 0, 0, 0)
             }
             return AppSettings(
                 themeMode = mode,
@@ -192,7 +212,14 @@ data class AppSettings(
                 profileAvatarPath = o.optString("profileAvatarPath", ""),
                 liquidGlassEnabled = o.optBoolean("liquidGlassEnabled", true),
                 liquidGlassTint = o.optDouble("liquidGlassTint", 0.36).toFloat().coerceIn(0f, 1f),
-                accentColorHex = o.optString("accentColorHex", "")
+                accentColorHex = o.optString("accentColorHex", ""),
+                eqEnabled = o.optBoolean("eqEnabled", false),
+                eqPreset = o.optString("eqPreset", "Flat"),
+                eqBands = parsedBands,
+                bassBoostStrength = o.optInt("bassBoostStrength", 0).coerceIn(0, 1000),
+                volumeNormalization = o.optBoolean("volumeNormalization", false),
+                gaplessPlayback = o.optBoolean("gaplessPlayback", true),
+                crossfadeSeconds = o.optInt("crossfadeSeconds", 0).coerceIn(0, 12)
             )
         }
     }

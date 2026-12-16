@@ -9,14 +9,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -28,6 +34,14 @@ class InnerTubeClient {
         .readTimeout(12, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val sponsorHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .connectTimeout(500, TimeUnit.MILLISECONDS)
+            .readTimeout(700, TimeUnit.MILLISECONDS)
+            .callTimeout(900, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val streamCache = ConcurrentHashMap<String, StreamInfo>()
@@ -88,6 +102,16 @@ class InnerTubeClient {
     }
 
     companion object {
+        /** Strips CR/LF, control chars, and non-ASCII bytes so OkHttp header validation never throws. */
+        fun sanitizeCookieHeader(raw: String): String {
+            if (raw.isBlank()) return ""
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                if (ch.code in 0x20..0x7E) sb.append(ch)
+            }
+            return sb.toString().trim()
+        }
+
         /** Fallback TTL if googlevideo URL has no &expire= parameter. */
         private const val STREAM_CACHE_TTL_MS = 40 * 60 * 1000L
         /** Refresh cached URLs 10 minutes before googlevideo's real expiry timestamp. */
@@ -337,7 +361,8 @@ class InnerTubeClient {
      * Lazily detects the active YouTube Music channel's authuser / brand pageId from account_menu
      * so signed-in brand-channel users load their real library & authenticated streams.
      */
-    private fun ensureAccountHeaders(cookies: String) {
+    private fun ensureAccountHeaders(rawCookies: String) {
+        val cookies = sanitizeCookieHeader(rawCookies)
         if (cookies.isBlank()) return
         if (cookies == lastAuthCookies) return
         synchronized(authLock) {
@@ -375,17 +400,23 @@ class InnerTubeClient {
         }
     }
 
-    private fun attachAuthHeaders(rb: Request.Builder, cookies: String, origin: String) {
+    private fun attachAuthHeaders(rb: Request.Builder, rawCookies: String, origin: String) {
+        val cookies = sanitizeCookieHeader(rawCookies)
         if (cookies.isBlank()) return
         ensureAccountHeaders(cookies)
-        rb.header("Cookie", cookies)
-        rb.header("Origin", origin)
-        rb.header("X-Goog-Authuser", cachedAuthUser)
-        if (cachedPageId.isNotBlank()) {
-            rb.header("X-Goog-Pageid", cachedPageId)
-        }
-        buildSapisidHash(cookies, origin)?.let {
-            rb.header("Authorization", it)
+        try {
+            rb.header("Cookie", cookies)
+            rb.header("Origin", origin)
+            rb.header("X-Goog-Authuser", sanitizeCookieHeader(cachedAuthUser).ifBlank { "0" })
+            val safePageId = sanitizeCookieHeader(cachedPageId)
+            if (safePageId.isNotBlank()) {
+                rb.header("X-Goog-Pageid", safePageId)
+            }
+            buildSapisidHash(cookies, origin)?.let {
+                rb.header("Authorization", it)
+            }
+        } catch (_: IllegalArgumentException) {
+            // Ignore malformed header values rather than crashing playback/search
         }
     }
 
@@ -463,6 +494,7 @@ class InnerTubeClient {
                         sb = sbDeferred,
                         errors = errors
                     )?.let {
+                        sbDeferred.cancel()
                         streamCache[videoId] = it
                         return@coroutineScope it
                     }
@@ -483,6 +515,7 @@ class InnerTubeClient {
                                 sb = sbDeferred,
                                 errors = errors
                             )?.let {
+                                sbDeferred.cancel()
                                 streamCache[videoId] = it
                                 return@coroutineScope it
                             }
@@ -490,6 +523,7 @@ class InnerTubeClient {
                     }
                 }
 
+                sbDeferred.cancel()
                 lastExtractError = errors.joinToString(" | ")
                 null
             }
@@ -664,7 +698,7 @@ class InnerTubeClient {
                 codecLabel = codec,
                 qualityLabel = qLabel,
                 userAgent = spec.userAgent,
-                sponsorSegments = sb.await(),
+                sponsorSegments = if (sb.isCompleted) sb.await() else (withTimeoutOrNull(150L) { sb.await() } ?: emptyList()),
                 clientTag = spec.tag,
                 expireAtMs = expireAtMs,
                 playbackTrackingUrl = trackingUrl,
@@ -725,26 +759,48 @@ class InnerTubeClient {
         }
     }
 
-    private fun fetchSponsorBlock(videoId: String): List<Pair<Double, Double>> {
-        return try {
-            val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22music_offtopic%22,%22sponsor%22,%22intro%22,%22outro%22%5D"
-            val req = Request.Builder().url(url).header("User-Agent", "OpusAndroid/1.0").build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                val arr = JSONArray(resp.body?.string() ?: return emptyList())
-                val out = mutableListOf<Pair<Double, Double>>()
-                for (i in 0 until arr.length()) {
-                    val seg = arr.optJSONObject(i)?.optJSONArray("segment") ?: continue
-                    if (seg.length() >= 2) {
-                        out.add(seg.optDouble(0, 0.0) to seg.optDouble(1, 0.0))
+    private suspend fun fetchSponsorBlock(videoId: String): List<Pair<Double, Double>> =
+        suspendCancellableCoroutine { cont ->
+            try {
+                val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22music_offtopic%22,%22sponsor%22,%22intro%22,%22outro%22%5D"
+                val req = Request.Builder().url(url).header("User-Agent", "OpusAndroid/1.0").build()
+                val call = sponsorHttp.newCall(req)
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resume(emptyList())
                     }
-                }
-                out
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = try {
+                            response.use { resp ->
+                                if (!resp.isSuccessful) emptyList()
+                                else {
+                                    val bodyStr = resp.body?.string().orEmpty()
+                                    if (bodyStr.isBlank()) emptyList()
+                                    else {
+                                        val arr = JSONArray(bodyStr)
+                                        val out = mutableListOf<Pair<Double, Double>>()
+                                        for (i in 0 until arr.length()) {
+                                            val seg = arr.optJSONObject(i)?.optJSONArray("segment") ?: continue
+                                            if (seg.length() >= 2) {
+                                                out.add(seg.optDouble(0, 0.0) to seg.optDouble(1, 0.0))
+                                            }
+                                        }
+                                        out
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (cont.isActive) cont.resume(result)
+                    }
+                })
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(emptyList())
             }
-        } catch (_: Exception) {
-            emptyList()
         }
-    }
 
     /** Fast YouTube Music search via InnerTube WEB_REMIX. */
     suspend fun searchMusic(query: String, limit: Int = 25): List<Track> = withContext(Dispatchers.IO) {

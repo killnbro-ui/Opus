@@ -1,6 +1,8 @@
 package com.opus.music.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -21,8 +23,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -207,19 +212,37 @@ fun LyricsView(
                         val isActive = index == activeIndex
                         val isSelected = selectedIndices.contains(index)
                         val isPast = activeIndex >= 0 && index < activeIndex
+                        val distance = if (activeIndex >= 0) kotlin.math.abs(index - activeIndex) else 0
+                        val userScrolling = listState.isScrollInProgress
+
                         val targetColor = when {
                             selectMode && isSelected -> colors.text
-                            selectMode -> colors.muted.copy(alpha = 0.55f)
+                            selectMode -> colors.muted.copy(alpha = 0.58f)
                             isActive -> colors.text
-                            isPast -> colors.muted.copy(alpha = 0.45f)
-                            else -> colors.muted.copy(alpha = 0.72f)
+                            userScrolling -> colors.text.copy(alpha = 0.78f)
+                            isPast -> colors.muted.copy(alpha = 0.42f)
+                            distance == 1 -> colors.muted.copy(alpha = 0.70f)
+                            else -> colors.muted.copy(alpha = 0.50f)
                         }
-                        val color by animateColorAsState(targetColor, tween(180), label = "lyricColor")
+                        val targetBlur = when {
+                            selectMode || userScrolling || activeIndex < 0 -> 0.dp
+                            distance == 0 -> 0.dp
+                            distance == 1 -> 1.8.dp
+                            distance == 2 -> 3.0.dp
+                            else -> 4.2.dp
+                        }
+                        val color by animateColorAsState(targetColor, tween(340), label = "lyricColor")
+                        val blurRadius by animateDpAsState(targetBlur, tween(360), label = "lyricBlur")
                         val scale by animateFloatAsState(
-                            targetValue = if (!selectMode && isActive) 1.04f else 1f,
-                            animationSpec = tween(180),
+                            targetValue = if (!selectMode && isActive) 1.05f else 0.98f,
+                            animationSpec = tween(340),
                             label = "lyricScale"
                         )
+                        val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.2.dp) {
+                            Modifier.blur(blurRadius, BlurredEdgeTreatment.Unbounded)
+                        } else {
+                            Modifier
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -255,7 +278,9 @@ fun LyricsView(
                                 lineHeight = if (!selectMode && isActive) 29.sp else 25.sp,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(blurModifier)
                                     .graphicsLayer {
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
                                         scaleX = scale
                                         scaleY = scale
                                     }

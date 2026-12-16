@@ -72,6 +72,9 @@ class OpusPlaybackService : MediaSessionService() {
     }
 
     private var mediaSession: MediaSession? = null
+    private val audioEffects = AudioEffectsManager()
+    private var crossfadeActive = false
+    private var prefetchedForId: String? = null
     private var streamCache: SimpleCache? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val extendMutex = Mutex()
@@ -204,6 +207,69 @@ class OpusPlaybackService : MediaSessionService() {
                 handleError(player)
             }
         })
+
+        // Bind hardware Equalizer, BassBoost, and Volume Normalization to ExoPlayer's audio session
+        app.activeAudioSessionId = player.audioSessionId
+        audioEffects.attachSession(player.audioSessionId, app.store.state.value.settings)
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                app.activeAudioSessionId = audioSessionId
+                audioEffects.attachSession(audioSessionId, app.store.state.value.settings)
+            }
+        })
+
+        // Live-apply EQ, BassBoost, and Volume Normalization whenever Settings change
+        scope.launch {
+            app.store.state.collect { libData ->
+                audioEffects.apply(libData.settings)
+            }
+        }
+
+        // Gapless pre-resolver + smooth Crossfade volume envelope loop
+        scope.launch {
+            while (true) {
+                delay(120L)
+                val s = app.store.state.value.settings
+                val curItem = player.currentMediaItem
+                val dur = player.duration
+                val pos = player.currentPosition
+                if (player.isPlaying && curItem != null && dur > 8_000L) {
+                    val remaining = (dur - pos).coerceAtLeast(0L)
+                    // Gapless: ensure next track's stream is resolved well before the boundary
+                    if (s.gaplessPlayback && remaining <= 25_000L && prefetchedForId != curItem.mediaId) {
+                        prefetchedForId = curItem.mediaId
+                        prefetchNext(player)
+                    }
+                    val cfSec = s.crossfadeSeconds.coerceIn(0, 12)
+                    if (cfSec > 0 && player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE) {
+                        val fadeOutMs = cfSec * 1000L
+                        val fadeInMs = (fadeOutMs / 2L).coerceAtLeast(1000L)
+                        if (dur > fadeOutMs * 2L && remaining in 1L..fadeOutMs) {
+                            crossfadeActive = true
+                            val v = (remaining.toFloat() / fadeOutMs.toFloat()).coerceIn(0.08f, 1f)
+                            if (kotlin.math.abs(player.volume - v) > 0.02f) player.volume = v
+                        } else if (crossfadeActive && pos in 0L..fadeInMs) {
+                            val v = (pos.toFloat() / fadeInMs.toFloat()).coerceIn(0.15f, 1f)
+                            if (kotlin.math.abs(player.volume - v) > 0.02f) player.volume = v
+                            if (pos >= fadeInMs - 150L) {
+                                player.volume = 1f
+                                crossfadeActive = false
+                            }
+                        } else if (crossfadeActive) {
+                            player.volume = 1f
+                            crossfadeActive = false
+                        }
+                    } else if (crossfadeActive) {
+                        player.volume = 1f
+                        crossfadeActive = false
+                    }
+                } else if (crossfadeActive && !player.isPlaying) {
+                    player.volume = 1f
+                    crossfadeActive = false
+                }
+            }
+        }
 
         registerNetworkRecovery(player)
 
@@ -671,6 +737,7 @@ class OpusPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        audioEffects.release()
         try {
             networkCallback?.let { cb -> connectivityManager?.unregisterNetworkCallback(cb) }
         } catch (_: Exception) {
