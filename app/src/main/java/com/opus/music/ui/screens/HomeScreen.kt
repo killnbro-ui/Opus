@@ -234,13 +234,6 @@ fun HomeFeedContent(
         contentPadding = PaddingValues(bottom = bottomPadding),
         modifier = Modifier.fillMaxSize()
     ) {
-        if (themeMode == 2 && searchResults == null) {
-            item {
-                Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), contentAlignment = Alignment.Center) {
-                    PinkHeart(size = 128.dp, pulse = true)
-                }
-            }
-        }
         if (loading) {
             item {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
