@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opus.music.model.AppSettings
 import com.opus.music.model.LibraryData
-import com.opus.music.player.AudioEffectsManager
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.colorToHex
 import com.opus.music.ui.theme.liquidGlass
@@ -381,12 +380,6 @@ fun SettingsContent(
                     )
                 }
 
-                SettingSwitchRow(
-                    Icons.Rounded.VolumeUp, "Volume normalization",
-                    "Keep loudness consistent across quiet and loud tracks",
-                    settings.volumeNormalization
-                ) { v -> onUpdateSettings { it.copy(volumeNormalization = v) } }
-
                 SettingRow(
                     icon = Icons.Rounded.Bedtime,
                     title = "Sleep timer",
@@ -413,153 +406,6 @@ fun SettingsContent(
                     "SponsorBlock: skips intros, sponsors and silence",
                     settings.sponsorBlock
                 ) { v -> onUpdateSettings { it.copy(sponsorBlock = v) } }
-            }
-        }
-
-        item {
-            SettingsSection("Equalizer") {
-                SettingSwitchRow(
-                    Icons.Rounded.Equalizer, "Built-in equalizer",
-                    run {
-                        val st = (androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.opus.music.OpusApp)?.dspStatus.orEmpty()
-                        if (settings.eqEnabled && st.isNotBlank()) st else "5-band DSP EQ + bass boost (works on all headphones)"
-                    },
-                    settings.eqEnabled
-                ) { v -> onUpdateSettings { it.copy(eqEnabled = v) } }
-
-                if (settings.eqEnabled) {
-                    var localBands by remember(settings.eqBands) {
-                        mutableStateOf(List(5) { i -> settings.eqBands.getOrElse(i) { 0 } })
-                    }
-                    var localBass by remember(settings.bassBoostStrength) {
-                        mutableIntStateOf(settings.bassBoostStrength.coerceIn(0, 1000))
-                    }
-                    var lastCommitMs by remember { mutableLongStateOf(0L) }
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateContentSize()
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        // Presets horizontal row
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                        ) {
-                            AudioEffectsManager.PRESETS.forEach { (presetName, presetBands) ->
-                                val sel = settings.eqPreset.equals(presetName, ignoreCase = true)
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (sel) colors.accent else colors.glassTop)
-                                        .clickable {
-                                            localBands = presetBands
-                                            onUpdateSettings {
-                                                it.copy(eqPreset = presetName, eqBands = presetBands)
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        presetName,
-                                        color = if (sel) (if (colors.isDark) Color(0xFF0A0A0E) else Color.White) else colors.text,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-
-                        // 5 Band Sliders (local state + throttled commit prevents recomposition storms)
-                        AudioEffectsManager.BAND_LABELS.forEachIndexed { idx, freqLabel ->
-                            val mb = localBands.getOrElse(idx) { 0 }
-                            val db = mb / 100f
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(freqLabel, color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(42.dp))
-                                Slider(
-                                    value = mb.toFloat(),
-                                    onValueChange = { v ->
-                                        val nextVal = v.roundToInt().coerceIn(-1200, 1200)
-                                        val updated = localBands.toMutableList()
-                                        while (updated.size < 5) updated.add(0)
-                                        updated[idx] = nextVal
-                                        localBands = updated
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastCommitMs >= 80L) {
-                                            lastCommitMs = now
-                                            val snap = updated.toList()
-                                            onUpdateSettings { it.copy(eqPreset = "Custom", eqBands = snap) }
-                                        }
-                                    },
-                                    onValueChangeFinished = {
-                                        val snap = localBands.toList()
-                                        onUpdateSettings { it.copy(eqPreset = "Custom", eqBands = snap) }
-                                    },
-                                    valueRange = -1200f..1200f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = colors.accent,
-                                        activeTrackColor = colors.accent,
-                                        inactiveTrackColor = colors.glassRim
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = String.format("%+.0fdB", db),
-                                    color = colors.accent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.width(40.dp)
-                                )
-                            }
-                        }
-
-                        // Bass Boost Slider
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Bass", color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(42.dp))
-                            Slider(
-                                value = localBass.toFloat(),
-                                onValueChange = { v ->
-                                    val nextBass = v.roundToInt().coerceIn(0, 1000)
-                                    localBass = nextBass
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastCommitMs >= 80L) {
-                                        lastCommitMs = now
-                                        onUpdateSettings { it.copy(bassBoostStrength = nextBass) }
-                                    }
-                                },
-                                onValueChangeFinished = {
-                                    val finalBass = localBass
-                                    onUpdateSettings { it.copy(bassBoostStrength = finalBass) }
-                                },
-                                valueRange = 0f..1000f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.accent,
-                                    activeTrackColor = colors.accent,
-                                    inactiveTrackColor = colors.glassRim
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "${(localBass / 10)}%",
-                                color = colors.accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.width(40.dp)
-                            )
-                        }
-                    }
-                }
 
                 SettingRow(
                     icon = Icons.Rounded.Tune,

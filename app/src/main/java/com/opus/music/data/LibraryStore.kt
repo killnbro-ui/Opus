@@ -187,8 +187,9 @@ class LibraryStore(private val context: Context) {
             pathToDelete = cur.downloads.find { it.id == id }?.localFile
             cur.copy(downloads = cur.downloads.filterNot { it.id == id })
         }
-        pathToDelete?.let { path ->
-            ioExecutor.execute { runCatching { File(path).delete() } }
+        ioExecutor.execute {
+            pathToDelete?.let { path -> runCatching { File(path).delete() } }
+            runCatching { File(downloadsDir, "${id}_art.jpg").delete() }
         }
     }
 

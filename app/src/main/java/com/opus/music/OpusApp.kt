@@ -25,7 +25,6 @@ class OpusApp : MultiDexApplication() {
     val trackRegistry = ConcurrentHashMap<String, Track>()
 
     @Volatile var activeAudioSessionId: Int = 0
-    @Volatile var dspStatus: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -41,7 +40,7 @@ class OpusApp : MultiDexApplication() {
     }
 
     companion object {
-        const val VERSION_NAME = "1.0.8"
-        const val VERSION_CODE = 10
+        const val VERSION_NAME = "1.0.9"
+        const val VERSION_CODE = 11
     }
 }

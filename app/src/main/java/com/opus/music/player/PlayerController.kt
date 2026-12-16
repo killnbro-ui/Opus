@@ -115,9 +115,22 @@ class PlayerController(
             _ui.value = _ui.value.copy(shuffle = shuffleModeEnabled)
         }
 
+        private var lastErrorTrackId: String? = null
+        private var consecutiveErrorForTrack: Int = 0
+
         override fun onPlayerError(error: PlaybackException) {
-            // The service already retries with a fresh URL / skips ahead on its own; this is just feedback.
-            showToast("Playback hiccup (${error.errorCodeName}) – trying again")
+            val curId = controller?.currentMediaItem?.mediaId
+            if (curId != null && curId == lastErrorTrackId) {
+                consecutiveErrorForTrack++
+            } else {
+                lastErrorTrackId = curId
+                consecutiveErrorForTrack = 1
+            }
+            // Stay silent on the first transient IO/CDN retry (service recovers in ~350ms)
+            val isIo = error.errorCodeName.startsWith("ERROR_CODE_IO_")
+            if (isIo && consecutiveErrorForTrack <= 1) return
+            val label = if (isIo) "Reconnecting stream…" else "Audio error (${error.errorCodeName})"
+            showToast(label)
         }
     }
 

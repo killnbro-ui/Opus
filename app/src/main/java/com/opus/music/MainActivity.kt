@@ -4,6 +4,12 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -189,6 +195,100 @@ private fun OpusMobileApp(
             } catch (_: Exception) {
                 player.showToast("Could not load selected image")
             }
+        }
+    }
+
+    val localAudioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                var count = 0
+                store.downloadsDir.mkdirs()
+                for (uri in uris) {
+                    try {
+                        var displayName: String? = null
+                        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) displayName = c.getString(0)
+                        }
+                        val cleanName = displayName?.trim().orEmpty()
+                        val dotIdx = cleanName.lastIndexOf('.')
+                        val ext = if (dotIdx > 0 && dotIdx < cleanName.length - 1) {
+                            cleanName.substring(dotIdx + 1).lowercase().filter { it.isLetterOrDigit() }.ifBlank { "mp3" }
+                        } else "mp3"
+                        val baseName = if (dotIdx > 0) cleanName.substring(0, dotIdx) else cleanName.ifBlank { "Imported Audio" }
+                        val id = "local_" + UUID.randomUUID().toString().replace("-", "").take(10)
+                        val dest = File(store.downloadsDir, "$id.$ext")
+                        appContext.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(dest).use { out -> input.copyTo(out) }
+                        }
+                        if (!dest.exists() || dest.length() <= 0L) continue
+
+                        var title = baseName
+                        var artist = "Local Audio"
+                        var durSec = 0L
+                        var thumbUri = ""
+                        val mmr = MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(dest.absolutePath)
+                            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                                ?.trim()?.takeIf { it.isNotBlank() }?.let { title = it }
+                            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                                ?.trim()?.takeIf { it.isNotBlank() }?.let { artist = it }
+                            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()?.let { durSec = (it / 1000L).coerceAtLeast(0L) }
+                            mmr.embeddedPicture?.let { picBytes ->
+                                if (picBytes.isNotEmpty()) {
+                                    val artFile = File(store.downloadsDir, "${id}_art.jpg")
+                                    FileOutputStream(artFile).use { it.write(picBytes) }
+                                    thumbUri = Uri.fromFile(artFile).toString()
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            try { mmr.release() } catch (_: Exception) {}
+                        }
+
+                        store.addDownload(
+                            Track(
+                                id = id,
+                                title = title,
+                                channel = artist,
+                                durationSec = durSec,
+                                durationStr = InnerTubeClient.formatDuration(durSec),
+                                thumbnail = thumbUri,
+                                localFile = dest.absolutePath
+                            )
+                        )
+                        count++
+                    } catch (_: Exception) {
+                    }
+                }
+                count
+            }
+            if (imported > 0) {
+                player.showToast("Imported $imported audio file${if (imported == 1) "" else "s"}")
+            } else {
+                player.showToast("Could not import selected audio")
+            }
+        }
+    }
+
+    fun shareTrackLink(track: Track) {
+        if (track.id.startsWith("local_")) {
+            player.showToast("Local audio files don't have a YouTube Music link")
+            return
+        }
+        val url = "https://music.youtube.com/watch?v=${track.id}"
+        val text = if (track.channel.isNotBlank()) "${track.title} – ${track.channel}\n$url" else "${track.title}\n$url"
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, track.title)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            appContext.startActivity(Intent.createChooser(sendIntent, "Share song"))
+        } catch (_: Exception) {
+            player.showToast("No app available to share")
         }
     }
     val listenTogether = remember(innerTube) { ListenTogetherManager(innerTube.http) }
@@ -433,6 +533,7 @@ private fun OpusMobileApp(
                         downloadProgress = ui.playlistDownloadProgress,
                         onPlayNext = { t -> player.playNextInQueue(t) },
                         onAddToQueue = { t -> player.addToQueue(t) },
+                        onShareTrack = { t -> shareTrackLink(t) },
                         bottomPadding = bottomPad
                     )
                 } else if (activePl != null) {
@@ -454,6 +555,7 @@ private fun OpusMobileApp(
                         downloadProgress = ui.playlistDownloadProgress,
                         onPlayNext = { t -> player.playNextInQueue(t) },
                         onAddToQueue = { t -> player.addToQueue(t) },
+                        onShareTrack = { t -> shareTrackLink(t) },
                         bottomPadding = bottomPad
                     )
                 } else when (navTab) {
@@ -487,6 +589,9 @@ private fun OpusMobileApp(
                         onPlayList = { list, idx -> player.playList(list, idx) },
                         onPlayRadio = { t -> player.playRadio(t) },
                         onOpenCollection = { item -> openBrowseCollection(item) },
+                        onPlayNext = { t -> player.playNextInQueue(t) },
+                        onAddToQueue = { t -> player.addToQueue(t) },
+                        onShareTrack = { t -> shareTrackLink(t) },
                         bottomPadding = bottomPad
                     )
                     2 -> LibraryContent(
@@ -511,6 +616,8 @@ private fun OpusMobileApp(
                             ids.forEach { store.removeDownload(it) }
                             player.showToast(if (ids.size == 1) "Deleted offline download" else "Deleted ${ids.size} offline downloads")
                         },
+                        onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
+                        onShareTrack = { t -> shareTrackLink(t) },
                         bottomPadding = bottomPad
                     )
                     3 -> SettingsContent(
@@ -817,7 +924,8 @@ private fun OpusMobileApp(
                         else -> "Classic"
                     }
                     player.showToast("Player UI: $styleName")
-                }
+                },
+                onShareTrack = { t -> shareTrackLink(t) }
             )
         }
 

@@ -83,6 +83,9 @@ fun SearchScreen(
     onPlayList: (List<Track>, Int) -> Unit,
     onPlayRadio: (Track) -> Unit,
     onOpenCollection: (BrowseItem) -> Unit,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null,
+    onShareTrack: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
@@ -293,7 +296,13 @@ fun SearchScreen(
                         )
                     }
                     itemsIndexed(res.tracks, key = { _, t -> t.id }) { idx, t ->
-                        TrackRow(t, isCurrent = t.id == currentTrackId) {
+                        TrackRow(
+                            track = t,
+                            isCurrent = t.id == currentTrackId,
+                            onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
+                            onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
+                            onShare = onShareTrack?.let { cb -> { cb(t) } }
+                        ) {
                             if (res.filter == SearchFilter.SONGS || res.filter == SearchFilter.TOP) {
                                 onPlayRadio(t)
                             } else {

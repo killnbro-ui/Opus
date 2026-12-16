@@ -142,7 +142,7 @@ class InnerTubeClient {
 
         fun upgradeThumbUrl(url: String, videoId: String = ""): String {
             if (url.isBlank()) {
-                return if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/sddefault.jpg" else ""
+                return if (videoId.isNotBlank() && !videoId.startsWith("local_")) "https://i.ytimg.com/vi/$videoId/sddefault.jpg" else ""
             }
             var u = url
             if (u.contains("googleusercontent.com") || u.contains("ggpht.com")) {

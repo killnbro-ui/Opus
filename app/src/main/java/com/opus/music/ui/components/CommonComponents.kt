@@ -192,6 +192,7 @@ fun TrackRow(
     isCurrent: Boolean,
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     onDeleteOffline: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -233,7 +234,7 @@ fun TrackRow(
             Text(track.durationStr, color = colors.muted, fontSize = 12.sp)
             Spacer(Modifier.width(6.dp))
         }
-        if (onPlayNext != null || onAddToQueue != null || onDeleteOffline != null) {
+        if (onPlayNext != null || onAddToQueue != null || onShare != null || onDeleteOffline != null) {
             var menuExpanded by remember { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
@@ -260,6 +261,16 @@ fun TrackRow(
                             onClick = {
                                 menuExpanded = false
                                 onAddToQueue()
+                            }
+                        )
+                    }
+                    if (onShare != null) {
+                        DropdownMenuItem(
+                            text = { Text("Share link") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
                             }
                         )
                     }

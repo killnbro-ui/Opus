@@ -69,6 +69,8 @@ fun LibraryContent(
     onPlayNext: ((Track) -> Unit)? = null,
     onAddToQueue: ((Track) -> Unit)? = null,
     onRemoveDownloads: ((Set<String>) -> Unit)? = null,
+    onImportLocalAudio: (() -> Unit)? = null,
+    onShareTrack: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
@@ -123,6 +125,8 @@ fun LibraryContent(
             onPlayNext = onPlayNext,
             onAddToQueue = onAddToQueue,
             onRemoveDownloads = if (activeBucket == "downloaded") onRemoveDownloads else null,
+            onImportLocalAudio = if (activeBucket == "downloaded") onImportLocalAudio else null,
+            onShareTrack = onShareTrack,
             bottomPadding = bottomPadding
         )
         return
@@ -391,7 +395,24 @@ fun LibraryContent(
 
                 if (list.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("Nothing here yet", color = colors.muted)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(if (isOfflineTab) "No offline songs yet" else "Nothing here yet", color = colors.muted)
+                            if (isOfflineTab && onImportLocalAudio != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.accent.copy(alpha = 0.22f))
+                                        .border(1.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                        .clickable(onClick = onImportLocalAudio)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                    Text("Import local audio", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 } else {
                     if (isOfflineTab && onRemoveDownloads != null) {
@@ -470,20 +491,36 @@ fun LibraryContent(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(colors.glassTop)
-                                        .clickable {
-                                            selectMode = true
-                                            selectedIds = emptySet()
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (onImportLocalAudio != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(colors.accent.copy(alpha = 0.20f))
+                                                .clickable(onClick = onImportLocalAudio)
+                                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                            Text("Import", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Checklist, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
-                                    Text("Select & delete", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.glassTop)
+                                            .clickable {
+                                                selectMode = true
+                                                selectedIds = emptySet()
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Checklist, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                        Text("Select & delete", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -533,6 +570,7 @@ fun LibraryContent(
                                     isCurrent = t.id == currentTrackId,
                                     onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
                                     onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
+                                    onShare = onShareTrack?.let { cb -> { cb(t) } },
                                     onDeleteOffline = if (isOfflineTab && onRemoveDownloads != null) ({ onRemoveDownloads(setOf(t.id)) }) else null
                                 ) { onPlayList(list, idx) }
                             }
@@ -704,6 +742,8 @@ private fun MirrorGlassCollectionScaffold(
     onPlayNext: ((Track) -> Unit)? = null,
     onAddToQueue: ((Track) -> Unit)? = null,
     onRemoveDownloads: ((Set<String>) -> Unit)? = null,
+    onImportLocalAudio: (() -> Unit)? = null,
+    onShareTrack: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
@@ -976,8 +1016,8 @@ private fun MirrorGlassCollectionScaffold(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        if (onRemoveDownloads != null && filteredTracks.isNotEmpty()) {
-                            if (selectMode) {
+                        if (onRemoveDownloads != null || onImportLocalAudio != null) {
+                            if (selectMode && onRemoveDownloads != null && filteredTracks.isNotEmpty()) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     val allSel = selectedIds.size == filteredTracks.size
                                     Box(
@@ -1020,17 +1060,35 @@ private fun MirrorGlassCollectionScaffold(
                                     }
                                 }
                             } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .clickable { selectMode = true; selectedIds = emptySet() }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Checklist, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                    Text("Select & delete", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (onImportLocalAudio != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(colors.accent.copy(alpha = 0.28f))
+                                                .clickable(onClick = onImportLocalAudio)
+                                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                            Text("Import", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    if (onRemoveDownloads != null && filteredTracks.isNotEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color.White.copy(alpha = 0.14f))
+                                                .clickable { selectMode = true; selectedIds = emptySet() }
+                                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Checklist, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                            Text("Select & delete", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1095,6 +1153,7 @@ private fun MirrorGlassCollectionScaffold(
                             isCurrent = t.id == currentTrackId,
                             onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
                             onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
+                            onShare = onShareTrack?.let { cb -> { cb(t) } },
                             onDeleteOffline = onRemoveDownloads?.let { cb -> { cb(setOf(t.id)) } }
                         ) {
                             onPlayTrack(filteredTracks, idx)
@@ -1171,6 +1230,7 @@ fun PlaylistDetailContent(
     downloadProgress: String? = null,
     onPlayNext: ((Track) -> Unit)? = null,
     onAddToQueue: ((Track) -> Unit)? = null,
+    onShareTrack: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     MirrorGlassCollectionScaffold(
@@ -1193,6 +1253,7 @@ fun PlaylistDetailContent(
         downloadProgress = downloadProgress,
         onPlayNext = onPlayNext,
         onAddToQueue = onAddToQueue,
+        onShareTrack = onShareTrack,
         bottomPadding = bottomPadding
     )
 }
@@ -1215,6 +1276,7 @@ fun BrowseCollectionContent(
     downloadProgress: String? = null,
     onPlayNext: ((Track) -> Unit)? = null,
     onAddToQueue: ((Track) -> Unit)? = null,
+    onShareTrack: ((Track) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val kindLabel = item.kind.replaceFirstChar { it.uppercase() }
@@ -1239,6 +1301,7 @@ fun BrowseCollectionContent(
         downloadProgress = downloadProgress,
         onPlayNext = onPlayNext,
         onAddToQueue = onAddToQueue,
+        onShareTrack = onShareTrack,
         bottomPadding = bottomPadding
     )
 }

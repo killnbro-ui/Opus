@@ -26,6 +26,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -90,7 +91,8 @@ fun NowPlayingSheet(
     onOpenSavePlaylist: () -> Unit,
     onOpenListenTogether: () -> Unit = {},
     listenTogetherConnected: Boolean = false,
-    onCyclePlayerStyle: () -> Unit = {}
+    onCyclePlayerStyle: () -> Unit = {},
+    onShareTrack: (Track) -> Unit = {}
 ) {
     val track = ui.currentTrack ?: return
     val colors = LocalOpusColors.current
@@ -104,7 +106,15 @@ fun NowPlayingSheet(
     val glow1 by animateColorAsState(ui.glowColor1, tween(900), label = "glow1")
     val glow2 by animateColorAsState(ui.glowColor2, tween(900), label = "glow2")
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
         if (activeTab == 0 && settings.playerStyle == 1) {
             Material3ExpressivePlayer(
                 track = track,
@@ -118,6 +128,7 @@ fun NowPlayingSheet(
                 onOpenListenTogether = onOpenListenTogether,
                 listenTogetherConnected = listenTogetherConnected,
                 onCyclePlayerStyle = onCyclePlayerStyle,
+                onShareTrack = onShareTrack,
                 onOpenTab = { activeTab = it }
             )
         } else if (activeTab == 0 && settings.playerStyle == 2) {
@@ -134,6 +145,7 @@ fun NowPlayingSheet(
                 onOpenListenTogether = onOpenListenTogether,
                 listenTogetherConnected = listenTogetherConnected,
                 onCyclePlayerStyle = onCyclePlayerStyle,
+                onShareTrack = onShareTrack,
                 onOpenTab = { activeTab = it }
             )
         } else {
@@ -154,6 +166,7 @@ fun NowPlayingSheet(
                 onOpenListenTogether = onOpenListenTogether,
                 listenTogetherConnected = listenTogetherConnected,
                 onCyclePlayerStyle = onCyclePlayerStyle,
+                onShareTrack = onShareTrack,
                 onShareLyrics = { lines -> shareLyricsLines = lines }
             )
         }
@@ -188,6 +201,7 @@ private fun Material3ExpressivePlayer(
     onOpenListenTogether: () -> Unit,
     listenTogetherConnected: Boolean,
     onCyclePlayerStyle: () -> Unit,
+    onShareTrack: (Track) -> Unit,
     onOpenTab: (Int) -> Unit
 ) {
     val bgTop = lerp(Color(0xFF1A1014), glow1, 0.16f)
@@ -323,14 +337,25 @@ private fun Material3ExpressivePlayer(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(surfaceBtn)
+                        .clickable { onShareTrack(track) }
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share link", tint = Color.White, modifier = Modifier.size(19.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(surfaceBtn)
                         .clickable(onClick = onOpenSavePlaylist)
                 ) {
-                    Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(21.dp))
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -594,6 +619,7 @@ private fun BlurLiquidGlassPlayer(
     onOpenListenTogether: () -> Unit,
     listenTogetherConnected: Boolean,
     onCyclePlayerStyle: () -> Unit,
+    onShareTrack: (Track) -> Unit,
     onOpenTab: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -816,12 +842,20 @@ private fun BlurLiquidGlassPlayer(
                         modifier = Modifier.size(24.dp)
                     )
                 }
-                IconButton(onClick = { player.downloadTrack(track) }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { player.downloadTrack(track) }, modifier = Modifier.size(34.dp)) {
                     Icon(
                         if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                         contentDescription = "Download",
                         tint = if (downloaded) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(onClick = { onShareTrack(track) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Rounded.Share,
+                        contentDescription = "Share link",
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1083,6 +1117,7 @@ private fun ClassicNowPlayingView(
     onOpenListenTogether: () -> Unit,
     listenTogetherConnected: Boolean,
     onCyclePlayerStyle: () -> Unit,
+    onShareTrack: (Track) -> Unit,
     onShareLyrics: (List<String>) -> Unit
 ) {
     val colors = LocalOpusColors.current
@@ -1269,6 +1304,12 @@ private fun ClassicNowPlayingView(
                                     label = "Save",
                                     highlighted = false,
                                     onClick = onOpenSavePlaylist
+                                )
+                                GlassPillButton(
+                                    icon = Icons.Rounded.Share,
+                                    label = "Share",
+                                    highlighted = false,
+                                    onClick = { onShareTrack(track) }
                                 )
                             }
                         }
