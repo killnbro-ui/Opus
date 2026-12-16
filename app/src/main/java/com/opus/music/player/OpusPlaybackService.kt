@@ -68,14 +68,25 @@ class OpusPlaybackService : MediaSessionService() {
         private const val MAX_CONSECUTIVE_ERRORS = 8
         private const val MAX_RETRIES_PER_TRACK = 4
         private const val STREAM_CACHE_MAX_BYTES = 256L * 1024L * 1024L
+        // Start pre-buffering the NEXT track on the incoming deck well before the fade window begins.
+        private const val CROSSFADE_PREPARE_LEAD_MS = 6_000L
+        private const val CROSSFADE_RETRY_DELAY_MS = 1_000L
         private val RETRY_BACKOFF_MS = longArrayOf(350L, 900L, 1_800L, 3_000L)
     }
 
     private var mediaSession: MediaSession? = null
-    private var fadeOutPlayer: ExoPlayer? = null
+    private var activePlayer: ExoPlayer? = null
+    private var secondaryPlayer: ExoPlayer? = null
+    private var primaryListener: Player.Listener? = null
+    private var audioSessionListener: Player.Listener? = null
+    private var routedFactoryRef: DataSource.Factory? = null
+    private var audioAttrsRef: AudioAttributes? = null
     private var crossfadeJob: Job? = null
     private var crossfadeActive = false
     private var crossfadingFromId: String? = null
+    private var crossfadingToId: String? = null
+    private var crossfadeRetryForId: String? = null
+    private var crossfadeRetryAfterMs: Long = 0L
     private var prefetchedForId: String? = null
     private var streamCache: SimpleCache? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -85,7 +96,8 @@ class OpusPlaybackService : MediaSessionService() {
     private var consecutiveErrors = 0
     private var stoppedByError = false
     private val retryCounts = HashMap<String, Int>()
-    private val reportedIds = HashSet<String>()
+    // Keep the watch-history de-duplication cache bounded during long radio sessions.
+    private val reportedIds = LinkedHashSet<String>()
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -135,8 +147,79 @@ class OpusPlaybackService : MediaSessionService() {
                 localDs = localFactory.createDataSource()
             )
         }
-        val mediaSourceFactory = DefaultMediaSourceFactory(routedFactory)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
 
+        routedFactoryRef = routedFactory
+        audioAttrsRef = audioAttrs
+
+        val initialPlayer = buildDeck(handleAudioFocus = true)
+        activePlayer = initialPlayer
+        attachPrimaryListeners(initialPlayer)
+
+        // Gapless pre-resolver + Spotify-style true dual-deck ping-pong Crossfade loop
+        scope.launch {
+            while (true) {
+                delay(100L)
+                val player = activePlayer ?: continue
+                val s = app.store.state.value.settings
+                val curItem = player.currentMediaItem
+                val reportedDuration = player.duration
+                val dur = if (reportedDuration > 0L) reportedDuration else {
+                    knownTrackDurationMs(curItem)
+                }
+                val pos = player.currentPosition
+                if (player.isPlaying && curItem != null && dur > 8_000L) {
+                    val remaining = (dur - pos).coerceAtLeast(0L)
+                    // Gapless: ensure next track's stream is resolved well before the boundary
+                    if ((s.gaplessPlayback || s.crossfadeSeconds > 0) && remaining <= 25_000L && prefetchedForId != curItem.mediaId) {
+                        prefetchedForId = curItem.mediaId
+                        prefetchNext(player)
+                    }
+                    val cfSec = s.crossfadeSeconds.coerceIn(0, 12)
+                    val cfMs = cfSec * 1000L
+                    if (cfSec > 0 &&
+                        !crossfadeActive &&
+                        crossfadingFromId != curItem.mediaId &&
+                        (crossfadeRetryForId != curItem.mediaId || System.currentTimeMillis() >= crossfadeRetryAfterMs) &&
+                        player.hasNextMediaItem() &&
+                        player.repeatMode != Player.REPEAT_MODE_ONE &&
+                        dur > cfMs + 3_000L &&
+                        remaining > 250L &&
+                        remaining <= (cfMs + CROSSFADE_PREPARE_LEAD_MS)
+                    ) {
+                        startSpotifyCrossfade(
+                            outgoing = player,
+                            outgoingItem = curItem,
+                            fadeMs = cfMs,
+                            trackDurationMs = dur
+                        )
+                    }
+                }
+            }
+        }
+
+        registerNetworkRecovery()
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?: Intent(this, com.opus.music.MainActivity::class.java)
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val sessionPi = PendingIntent.getActivity(this, 0, launchIntent, piFlags)
+
+        mediaSession = MediaSession.Builder(this, initialPlayer)
+            .setSessionActivity(sessionPi)
+            .build()
+    }
+
+    private fun buildDeck(handleAudioFocus: Boolean): ExoPlayer {
+        val factory = routedFactoryRef ?: throw IllegalStateException("routedFactory not initialized")
+        val attrs = audioAttrsRef ?: AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 15_000, // minBufferMs
@@ -146,29 +229,25 @@ class OpusPlaybackService : MediaSessionService() {
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
+        return ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttrs, true)
+            .setAudioAttributes(attrs, handleAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+    }
 
-        player.addListener(object : Player.Listener {
+    private fun attachPrimaryListeners(player: ExoPlayer) {
+        val mainListener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (activePlayer !== player) return
                 retryJob?.cancel()
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
                 ) {
-                    if (!crossfadeActive || mediaItem?.mediaId == crossfadingFromId) {
-                        cancelCrossfade(player)
-                    }
+                    val isCrossfadeAdvance = crossfadeActive && mediaItem?.mediaId == crossfadingToId
+                    if (!isCrossfadeAdvance) cancelCrossfade(player)
                     consecutiveErrors = 0
                     stoppedByError = false
                     mediaItem?.mediaId?.let { retryCounts.remove(it) }
@@ -180,6 +259,7 @@ class OpusPlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (activePlayer !== player) return
                 when (state) {
                     Player.STATE_READY -> {
                         consecutiveErrors = 0
@@ -202,6 +282,7 @@ class OpusPlaybackService : MediaSessionService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (activePlayer !== player) return
                 if (!playWhenReady) {
                     cancelCrossfade(player)
                 }
@@ -212,77 +293,42 @@ class OpusPlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (activePlayer !== player) return
                 handleError(player)
             }
-        })
+        }
 
-        // Track active audio session id (for Device System Equalizer launcher)
-        app.activeAudioSessionId = player.audioSessionId
-        player.addListener(object : Player.Listener {
+        val sessionListener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                app.activeAudioSessionId = audioSessionId
-            }
-        })
-
-        // Gapless pre-resolver + true dual-deck overlapping Crossfade loop
-        scope.launch {
-            while (true) {
-                delay(120L)
-                val s = app.store.state.value.settings
-                val curItem = player.currentMediaItem
-                val dur = player.duration
-                val pos = player.currentPosition
-                if (player.isPlaying && curItem != null && dur > 8_000L) {
-                    val remaining = (dur - pos).coerceAtLeast(0L)
-                    // Gapless: ensure next track's stream is resolved well before the boundary
-                    if ((s.gaplessPlayback || s.crossfadeSeconds > 0) && remaining <= 25_000L && prefetchedForId != curItem.mediaId) {
-                        prefetchedForId = curItem.mediaId
-                        prefetchNext(player)
-                    }
-                    val cfSec = s.crossfadeSeconds.coerceIn(0, 12)
-                    val cfMs = cfSec * 1000L
-                    if (cfSec > 0 &&
-                        !crossfadeActive &&
-                        crossfadingFromId != curItem.mediaId &&
-                        player.hasNextMediaItem() &&
-                        player.repeatMode != Player.REPEAT_MODE_ONE &&
-                        dur > cfMs + 3_000L &&
-                        remaining in 800L..cfMs
-                    ) {
-                        startDualDeckCrossfade(
-                            mainPlayer = player,
-                            routedFactory = routedFactory,
-                            audioAttrs = audioAttrs,
-                            outgoingItem = curItem,
-                            startPosMs = pos,
-                            fadeMs = remaining.coerceAtMost(cfMs)
-                        )
-                    }
+                if (activePlayer === player) {
+                    app.activeAudioSessionId = audioSessionId
                 }
             }
         }
 
-        registerNetworkRecovery(player)
+        primaryListener = mainListener
+        audioSessionListener = sessionListener
+        player.addListener(mainListener)
+        player.addListener(sessionListener)
+        app.activeAudioSessionId = player.audioSessionId
+    }
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-            ?: Intent(this, com.opus.music.MainActivity::class.java)
-        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-        val sessionPi = PendingIntent.getActivity(this, 0, launchIntent, piFlags)
-
-        mediaSession = MediaSession.Builder(this, player)
-            .setSessionActivity(sessionPi)
-            .build()
+    private fun detachPrimaryListeners(player: ExoPlayer) {
+        primaryListener?.let { player.removeListener(it) }
+        audioSessionListener?.let { player.removeListener(it) }
+        primaryListener = null
+        audioSessionListener = null
     }
 
     /** Automatically resumes playback when connectivity returns after a transient network drop. */
-    private fun registerNetworkRecovery(player: ExoPlayer) {
+    private fun registerNetworkRecovery() {
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     scope.launch {
                         if (!stoppedByError) return@launch
+                        val player = activePlayer ?: return@launch
                         val item = player.currentMediaItem ?: return@launch
                         val id = item.mediaId
                         stoppedByError = false
@@ -514,9 +560,18 @@ class OpusPlaybackService : MediaSessionService() {
         if (cookies.isBlank()) return
         val stream = app.innerTube.peekStream(videoId) ?: return
         if (stream.playbackTrackingUrl.isBlank()) return
-        if (!reportedIds.add(videoId)) return
+        synchronized(reportedIds) {
+            if (!reportedIds.add(videoId)) return
+            while (reportedIds.size > 4096) {
+                val oldest = reportedIds.iterator()
+                if (oldest.hasNext()) {
+                    oldest.next()
+                    oldest.remove()
+                } else break
+            }
+        }
         scope.launch(Dispatchers.IO) {
-            app.innerTube.reportPlayback(stream, cookies)
+            runCatching { app.innerTube.reportPlayback(stream, cookies) }
         }
     }
 
@@ -715,7 +770,8 @@ class OpusPlaybackService : MediaSessionService() {
      * (Locking the screen or switching apps does NOT trigger onTaskRemoved, so background playback still works.)
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        mediaSession?.player?.let { player ->
+        cancelCrossfade(activePlayer)
+        (activePlayer ?: mediaSession?.player)?.let { player ->
             player.playWhenReady = false
             player.pause()
             player.stop()
@@ -724,90 +780,239 @@ class OpusPlaybackService : MediaSessionService() {
         stopSelf()
     }
 
-    private fun cancelCrossfade(mainPlayer: ExoPlayer?) {
+    /**
+     * ExoPlayer may report TIME_UNSET for live/streamed items even when the catalog has
+     * a reliable duration. Use the track metadata as a fallback so crossfade is not
+     * silently disabled for those streams.
+     */
+    private fun knownTrackDurationMs(item: MediaItem?): Long {
+        if (item == null) return 0L
+        val metadataSeconds = item.mediaMetadata.extras?.getLong("opus_dur_sec", 0L) ?: 0L
+        if (metadataSeconds > 0L) return metadataSeconds * 1_000L
+        val streamSeconds = app.innerTube.peekStream(item.mediaId)?.durationSec ?: 0L
+        if (streamSeconds > 0L) return streamSeconds * 1_000L
+        val track = app.trackRegistry[item.mediaId] ?: return 0L
+        if (track.durationSec > 0L) return track.durationSec * 1_000L
+        val parts = track.durationStr.split(':').map { it.trim().toLongOrNull() ?: return 0L }
+        if (parts.isEmpty() || parts.size > 3 || parts.any { it < 0L }) return 0L
+        val seconds = parts.fold(0L) { acc, value ->
+            if (acc > (Long.MAX_VALUE - value) / 60L) return 0L
+            acc * 60L + value
+        }
+        return seconds * 1_000L
+    }
+
+    private fun cancelCrossfade(currentPlayer: ExoPlayer? = activePlayer) {
         crossfadeJob?.cancel()
         crossfadeJob = null
-        try {
-            fadeOutPlayer?.stop()
-            fadeOutPlayer?.release()
-        } catch (_: Throwable) {
+        val spare = secondaryPlayer
+        secondaryPlayer = null
+        if (spare != null && spare !== activePlayer) {
+            try {
+                spare.playWhenReady = false
+                spare.stop()
+                spare.release()
+            } catch (_: Throwable) {
+            }
         }
-        fadeOutPlayer = null
         crossfadeActive = false
         crossfadingFromId = null
-        mainPlayer?.let {
-            if (it.volume < 0.99f) it.volume = 1f
+        crossfadingToId = null
+        crossfadeRetryForId = null
+        crossfadeRetryAfterMs = 0L
+        currentPlayer?.let { p ->
+            if (p.volume < 0.99f) p.volume = 1f
+            audioAttrsRef?.let { attrs ->
+                try {
+                    p.setAudioAttributes(attrs, true)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
-    private fun startDualDeckCrossfade(
-        mainPlayer: ExoPlayer,
-        routedFactory: DataSource.Factory,
-        audioAttrs: AudioAttributes,
+    /**
+     * Spotify-style true dual-deck ping-pong crossfade:
+     *  - The currently playing track (`outgoing`) is NEVER paused, sought, or cloned mid-song.
+     *  - The NEXT track is pre-buffered silently from 0ms on a second deck (`incoming`).
+     *  - At the fade boundary, `incoming` starts playing at 0ms muted, `mediaSession.player`
+     *    atomically promotes `incoming`, and both tracks overlap with a 60fps smoothstep
+     *    equal-power curve while `outgoing` melts out cleanly and releases.
+     */
+    private fun startSpotifyCrossfade(
+        outgoing: ExoPlayer,
         outgoingItem: MediaItem,
-        startPosMs: Long,
-        fadeMs: Long
+        fadeMs: Long,
+        trackDurationMs: Long
     ) {
-        cancelCrossfade(mainPlayer)
+        val nextIndex = outgoing.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until outgoing.mediaItemCount) return
+        val nextItem = outgoing.getMediaItemAt(nextIndex)
+
+        cancelCrossfade(outgoing)
         crossfadeActive = true
         crossfadingFromId = outgoingItem.mediaId
+        crossfadingToId = nextItem.mediaId
 
-        val outgoing = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(routedFactory))
-            .setAudioAttributes(audioAttrs, false) // Do NOT steal audio focus from mainPlayer
-            .build()
-        fadeOutPlayer = outgoing
-
-        outgoing.setMediaItem(outgoingItem, startPosMs)
-        outgoing.volume = 1f
-        outgoing.playWhenReady = true
-        outgoing.prepare()
+        // Snapshot full queue so Next, Previous, Repeat, and Shuffle stay seamless after deck handoff.
+        val queueSnapshot = List(outgoing.mediaItemCount) { idx -> outgoing.getMediaItemAt(idx) }
+        val incoming = buildDeck(handleAudioFocus = false)
+        secondaryPlayer = incoming
+        incoming.repeatMode = outgoing.repeatMode
+        incoming.shuffleModeEnabled = outgoing.shuffleModeEnabled
+        incoming.volume = 0f
+        incoming.playWhenReady = false
+        incoming.setMediaItems(queueSnapshot, nextIndex, 0L)
+        incoming.prepare()
 
         crossfadeJob = scope.launch {
+            var promoted = false
             try {
-                // Wait briefly for cached outgoing track to become READY (~20-60ms from SimpleCache)
-                var waited = 0L
-                while (outgoing.playbackState == Player.STATE_BUFFERING && waited < 900L) {
+                // 1. Wait for the incoming NEXT track to buffer at 0ms while outgoing plays untouched.
+                while (incoming.playbackState != Player.STATE_READY &&
+                    incoming.playbackState != Player.STATE_ENDED &&
+                    activePlayer === outgoing &&
+                    outgoing.isPlaying &&
+                    outgoing.currentMediaItem?.mediaId == outgoingItem.mediaId &&
+                    outgoing.hasNextMediaItem()
+                ) {
+                    if (incoming.playbackState == Player.STATE_IDLE) break
                     delay(25L)
-                    waited += 25L
                 }
-                if (!mainPlayer.isPlaying || mainPlayer.currentMediaItem?.mediaId != outgoingItem.mediaId || !mainPlayer.hasNextMediaItem()) {
-                    cancelCrossfade(mainPlayer)
+
+                if (incoming.playbackState != Player.STATE_READY ||
+                    activePlayer !== outgoing ||
+                    !outgoing.isPlaying ||
+                    outgoing.currentMediaItem?.mediaId != outgoingItem.mediaId ||
+                    outgoing.nextMediaItemIndex != nextIndex ||
+                    outgoing.getMediaItemAt(nextIndex).mediaId != nextItem.mediaId
+                ) {
                     return@launch
                 }
 
-                // Immediately advance mainPlayer to Track B at 0 volume while Track A continues on outgoing deck
-                mainPlayer.volume = 0.01f
-                mainPlayer.seekToNextMediaItem()
+                // 2. Wait for the exact configured fade boundary while outgoing plays uninterrupted.
+                while (activePlayer === outgoing &&
+                    outgoing.isPlaying &&
+                    outgoing.currentMediaItem?.mediaId == outgoingItem.mediaId &&
+                    outgoing.hasNextMediaItem() &&
+                    ((outgoing.duration.takeIf { it > 0L } ?: trackDurationMs) - outgoing.currentPosition) > fadeMs
+                ) {
+                    delay(16L)
+                }
 
-                // Equal-power cosine/sine crossfade curve over fadeMs
-                val durationMs = fadeMs.coerceAtLeast(1000L)
-                val t0 = System.currentTimeMillis()
+                if (activePlayer !== outgoing ||
+                    !outgoing.isPlaying ||
+                    outgoing.currentMediaItem?.mediaId != outgoingItem.mediaId ||
+                    outgoing.nextMediaItemIndex != nextIndex ||
+                    outgoing.getMediaItemAt(nextIndex).mediaId != nextItem.mediaId
+                ) {
+                    return@launch
+                }
+
+                // 3. Start incoming track at 0ms muted so its audio renderer is live before volume rises.
+                incoming.volume = 0f
+                incoming.play()
+                var startWait = 0L
+                while (!incoming.isPlaying && startWait < 1_000L) {
+                    if (activePlayer !== outgoing ||
+                        !outgoing.isPlaying ||
+                        outgoing.currentMediaItem?.mediaId != outgoingItem.mediaId
+                    ) {
+                        return@launch
+                    }
+                    delay(8L)
+                    startWait += 8L
+                }
+                if (!incoming.isPlaying ||
+                    activePlayer !== outgoing ||
+                    !outgoing.isPlaying ||
+                    outgoing.currentMediaItem?.mediaId != outgoingItem.mediaId
+                ) {
+                    return@launch
+                }
+
+                // 4. Sync any radio/user items appended to the queue tail during pre-buffering.
+                if (outgoing.mediaItemCount > incoming.mediaItemCount) {
+                    val extras = (incoming.mediaItemCount until outgoing.mediaItemCount)
+                        .map { outgoing.getMediaItemAt(it) }
+                    if (extras.isNotEmpty()) incoming.addMediaItems(extras)
+                }
+                incoming.repeatMode = outgoing.repeatMode
+
+                // 5. Promote incoming deck to MediaSession atomically (outgoing keeps playing smoothly!).
+                detachPrimaryListeners(outgoing)
+                activePlayer = incoming
+                secondaryPlayer = outgoing
+                promoted = true
+                attachPrimaryListeners(incoming)
+                mediaSession?.player = incoming
+
+                app.trackRegistry[nextItem.mediaId]?.let { app.store.addHistory(it) }
+                reportWatchHistoryIfNeeded(nextItem.mediaId)
+                prefetchNext(incoming)
+                ensureQueue(incoming)
+
+                // 6. 60fps smoothstep equal-power crossfade — zero discontinuity on either track.
+                val outDur = outgoing.duration.takeIf { it > 0L } ?: trackDurationMs
+                val outRem = if (outDur > 0L) (outDur - outgoing.currentPosition).coerceAtLeast(250L) else fadeMs
+                val actualFadeMs = minOf(fadeMs.coerceAtLeast(250L), outRem).coerceAtLeast(250L)
+                val t0 = System.nanoTime()
+                val fadeNanos = actualFadeMs * 1_000_000L
+
                 while (true) {
-                    val elapsed = System.currentTimeMillis() - t0
-                    val progress = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    val outVol = kotlin.math.cos(progress * Math.PI / 2.0).toFloat().coerceIn(0f, 1f)
-                    val inVol = kotlin.math.sin(progress * Math.PI / 2.0).toFloat().coerceIn(0f, 1f)
+                    val progress = ((System.nanoTime() - t0).toDouble() / fadeNanos.toDouble()).coerceIn(0.0, 1.0)
+                    val eased = progress * progress * (3.0 - 2.0 * progress)
+                    val outVol = kotlin.math.cos(eased * Math.PI / 2.0).toFloat().coerceIn(0f, 1f)
+                    val inVol = kotlin.math.sin(eased * Math.PI / 2.0).toFloat().coerceIn(0f, 1f)
                     outgoing.volume = outVol
-                    mainPlayer.volume = inVol
-                    if (progress >= 1f || !mainPlayer.isPlaying) break
-                    delay(40L)
+                    incoming.volume = inVol
+                    if (progress >= 1.0 || !incoming.playWhenReady || !incoming.isPlaying) break
+                    delay(16L)
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // If anything failed before promotion, outgoing remains untouched at full volume.
             } finally {
-                try {
-                    outgoing.stop()
-                    outgoing.release()
-                } catch (_: Throwable) {
+                if (promoted) {
+                    incoming.volume = 1f
+                    try {
+                        outgoing.playWhenReady = false
+                        outgoing.stop()
+                        outgoing.release()
+                    } catch (_: Throwable) {
+                    }
+                    if (secondaryPlayer === outgoing) secondaryPlayer = null
+                    // Transfer audio focus cleanly to the newly active deck now that outgoing released it.
+                    audioAttrsRef?.let { attrs ->
+                        try {
+                            incoming.setAudioAttributes(attrs, true)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    crossfadeRetryForId = null
+                    crossfadeRetryAfterMs = 0L
+                } else {
+                    try {
+                        incoming.playWhenReady = false
+                        incoming.stop()
+                        incoming.release()
+                    } catch (_: Throwable) {
+                    }
+                    if (secondaryPlayer === incoming) secondaryPlayer = null
+                    outgoing.volume = 1f
+                    crossfadeRetryForId = outgoingItem.mediaId
+                    crossfadeRetryAfterMs = System.currentTimeMillis() + CROSSFADE_RETRY_DELAY_MS
                 }
-                if (fadeOutPlayer === outgoing) fadeOutPlayer = null
-                mainPlayer.volume = 1f
+                crossfadingFromId = null
+                crossfadingToId = null
                 crossfadeActive = false
             }
         }
     }
 
     override fun onDestroy() {
-        cancelCrossfade(mediaSession?.player as? ExoPlayer)
+        cancelCrossfade(activePlayer)
         try {
             networkCallback?.let { cb -> connectivityManager?.unregisterNetworkCallback(cb) }
         } catch (_: Exception) {
@@ -817,11 +1022,13 @@ class OpusPlaybackService : MediaSessionService() {
         retryJob?.cancel()
         prefetchJob?.cancel()
         scope.cancel()
+        activePlayer?.let { detachPrimaryListeners(it) }
         mediaSession?.run {
             player.release()
             release()
             mediaSession = null
         }
+        activePlayer = null
         try {
             streamCache?.release()
         } catch (_: Exception) {

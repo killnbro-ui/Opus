@@ -1,6 +1,8 @@
 package com.opus.music.data
 
 import android.content.Context
+import android.util.AtomicFile
+import android.util.Log
 import com.opus.music.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class LibraryStore(private val context: Context) {
     private val file = File(context.filesDir, "opus_library.json")
+    private val atomicFile = AtomicFile(file)
     val downloadsDir: File = File(context.filesDir, "downloads").apply { mkdirs() }
 
     private val stateLock = Any()
@@ -26,9 +29,9 @@ class LibraryStore(private val context: Context) {
     val state: StateFlow<LibraryData> = _state.asStateFlow()
 
     private fun loadFromDisk(): LibraryData {
-        if (!file.exists()) return LibraryData()
+        if (!file.exists() && !File(file.path + ".bak").exists()) return LibraryData()
         return try {
-            val root = JSONObject(file.readText())
+            val root = JSONObject(atomicFile.openRead().bufferedReader().use { it.readText() })
             fun parseTracks(key: String): List<Track> {
                 val arr = root.optJSONArray(key) ?: return emptyList()
                 return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(Track::fromJson) }
@@ -57,7 +60,15 @@ class LibraryStore(private val context: Context) {
                 recentSearches = searches,
                 playCounts = counts
             )
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            // Preserve a damaged file for diagnosis/recovery instead of silently erasing it.
+            runCatching {
+                if (file.exists()) {
+                    val damaged = File(context.filesDir, "opus_library.json.corrupt")
+                    if (!damaged.exists()) file.copyTo(damaged, overwrite = false)
+                }
+            }
+            Log.e("OpusLibrary", "Could not load library; using an empty in-memory library", error)
             LibraryData()
         }
     }
@@ -103,13 +114,18 @@ class LibraryStore(private val context: Context) {
                 put("recentSearches", JSONArray().apply { data.recentSearches.forEach { put(it) } })
                 put("playCounts", countsObj)
             }
-            val tmp = File(context.filesDir, "opus_library.json.tmp")
-            tmp.writeText(root.toString())
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
+            val output = atomicFile.startWrite()
+            try {
+                output.write(root.toString().toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+                atomicFile.finishWrite(output)
+            } catch (error: Exception) {
+                atomicFile.failWrite(output)
+                throw error
             }
-        } catch (_: Exception) {}
+        } catch (error: Exception) {
+            Log.e("OpusLibrary", "Could not persist library changes", error)
+        }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {

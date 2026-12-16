@@ -40,7 +40,7 @@ class OpusApp : MultiDexApplication() {
     }
 
     companion object {
-        const val VERSION_NAME = "1.1"
-        const val VERSION_CODE = 13
+        val VERSION_NAME: String get() = BuildConfig.VERSION_NAME
+        val VERSION_CODE: Int get() = BuildConfig.VERSION_CODE
     }
 }

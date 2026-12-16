@@ -90,6 +90,8 @@ class ListenTogetherManager(http: OkHttpClient) {
     private var useNtfyPubSub: Boolean = true
     private var publishUrl: String = ""
     private var activeRoomCode: String = ""
+    // Guests accept playback/roster packets only from the host identity announced in-room.
+    private var remoteHostId: String? = null
     private var reconnectAttempts: Int = 0
     private var pendingReconnect: Runnable? = null
 
@@ -135,6 +137,7 @@ class ListenTogetherManager(http: OkHttpClient) {
             })
         }
         activeRoomCode = ""
+        remoteHostId = null
         closeSocket()
         _state.value = cur.copy(
             connectionState = RoomConnectionState.DISCONNECTED,
@@ -204,9 +207,23 @@ class ListenTogetherManager(http: OkHttpClient) {
         cancelReconnect()
         closeSocket()
         activeRoomCode = code
+        remoteHostId = if (isHost) clientId else null
 
         val baseUrl = normalizeServerUrl(customServerUrl)
-        val isRawWs = baseUrl.startsWith("ws://", ignoreCase = true) || baseUrl.startsWith("wss://", ignoreCase = true)
+        if (baseUrl.startsWith("http://", ignoreCase = true) ||
+            baseUrl.startsWith("ws://", ignoreCase = true)
+        ) {
+            activeRoomCode = ""
+            _state.value = ListenTogetherState(
+                connectionState = RoomConnectionState.ERROR,
+                roomCode = code,
+                isHost = isHost,
+                username = username,
+                statusMessage = "Insecure servers are disabled. Use HTTPS or WSS."
+            )
+            return
+        }
+        val isRawWs = baseUrl.startsWith("wss://", ignoreCase = true)
         useNtfyPubSub = !isRawWs
 
         val topic = "opus-lt-${code.lowercase()}"
@@ -343,12 +360,23 @@ class ListenTogetherManager(http: OkHttpClient) {
         val room = obj.optString("room", "")
         if (room.isBlank() || room != cur.roomCode) return
         val senderId = obj.optString("senderId", "")
-        if (senderId == clientId) return
+        if (senderId == clientId || senderId.isBlank() || senderId.length > 64) return
+        if (!senderId.matches(Regex("[A-Za-z0-9_-]+"))) return
 
         when (obj.optString("type", "")) {
             "join" -> {
-                val senderName = obj.optString("senderName", "Guest")
+                val senderName = obj.optString("senderName", "Guest").take(40).ifBlank { "Guest" }
                 val senderIsHost = obj.optBoolean("isHost", false)
+                if (senderIsHost) {
+                    // A room has one host. A guest records the first host identity it sees;
+                    // a host never accepts another client claiming host privileges.
+                    if (cur.isHost) return
+                    val knownHost = remoteHostId
+                    if (knownHost != null && knownHost != senderId) return
+                    remoteHostId = senderId
+                } else if (senderId == remoteHostId) {
+                    return
+                }
                 val updated = cur.participants.filterNot { it.id == senderId } +
                     RoomParticipant(id = senderId, name = senderName, isHost = senderIsHost, isSelf = false)
                 _state.value = cur.copy(participants = updated)
@@ -370,6 +398,16 @@ class ListenTogetherManager(http: OkHttpClient) {
             }
             "roster" -> {
                 val arr = obj.optJSONArray("participants") ?: return
+                if (!cur.isHost) {
+                    if (remoteHostId != null && senderId != remoteHostId) return
+                    val senderClaimsHost = (0 until arr.length()).any { index ->
+                        val participant = arr.optJSONObject(index)
+                        participant != null && participant.optString("id") == senderId &&
+                            participant.optBoolean("isHost", false)
+                    }
+                    if (!senderClaimsHost) return
+                    if (remoteHostId == null) remoteHostId = senderId
+                }
                 val list = ArrayList<RoomParticipant>()
                 for (i in 0 until arr.length()) {
                     val p = arr.optJSONObject(i) ?: continue
@@ -389,7 +427,7 @@ class ListenTogetherManager(http: OkHttpClient) {
                 }
             }
             "sync" -> {
-                if (!cur.isHost) {
+                if (!cur.isHost && senderId == remoteHostId) {
                     val trackObj = obj.optJSONObject("track") ?: return
                     val track = Track.fromJson(trackObj)
                     if (track.id.isNotBlank()) {

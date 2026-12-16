@@ -10,6 +10,7 @@ import com.opus.music.OpusApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import java.io.File
@@ -175,6 +176,10 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
         update: AppUpdateInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        val sourceUrl = update.apkUrl.toHttpUrlOrNull()
+        if (sourceUrl == null || sourceUrl.scheme != "https" || sourceUrl.host != "github.com") {
+            return@withContext Result.failure(IllegalArgumentException("Update URL is not a trusted GitHub release URL"))
+        }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val tmp = File(dir, "Opus-Update.apk.tmp")
         val dest = File(dir, "Opus-Update.apk")
@@ -185,6 +190,13 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
                 .build()
 
             http.newCall(req).execute().use { resp ->
+                val finalUrl = resp.request.url
+                val finalHost = finalUrl.host.lowercase()
+                val isTrustedHost = finalUrl.scheme == "https" &&
+                    (finalHost == "github.com" || finalHost.endsWith(".githubusercontent.com"))
+                if (!isTrustedHost) {
+                    return@withContext Result.failure(SecurityException("APK download redirected to an untrusted host"))
+                }
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(Exception("Download failed (HTTP ${resp.code})"))
                 }

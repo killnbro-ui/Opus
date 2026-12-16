@@ -29,7 +29,14 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -53,6 +60,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -332,18 +342,38 @@ private fun OpusMobileApp(
     }
 
     // Navigation: 0=Home, 1=Search, 2=Library, 3=Settings (Spotify / SimpMusic layout)
-    var navTab by remember { mutableIntStateOf(0) }
+    var navTab by rememberSaveable { mutableIntStateOf(0) }
+    var navDirection by remember { mutableIntStateOf(1) }
+    // Persist the tab stack across rotation/activity recreation. Keep it bounded just like
+    // the in-memory stack so malformed restored state cannot grow without limit.
+    val tabHistory = rememberSaveable(
+        saver = listSaver<SnapshotStateList<Int>, Int>(
+            save = { it.takeLast(16) },
+            restore = { restored -> restored.filter { it in 0..3 }.toMutableStateList() }
+        )
+    ) { mutableStateListOf<Int>() }
+    var closeLibraryBucketSignal by remember { mutableIntStateOf(0) }
     var selectedMood by remember { mutableStateOf(HomeRepository.DEFAULT_MOODS.first()) }
     var homeFeed by remember { mutableStateOf(HomeFeedState()) }
     var feedLoading by remember { mutableStateOf(true) }
 
     // Detail overlays
     var nowPlayingOpen by remember { mutableStateOf(false) }
-    var openedPlaylistId by remember { mutableStateOf<String?>(null) }
-    var openedCollection by remember { mutableStateOf<BrowseItem?>(null) }
+    var openedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openedCollection by rememberSaveable(
+        stateSaver = listSaver<BrowseItem?, String>(
+            save = { item -> item?.let { listOf(it.browseId, it.title, it.subtitle, it.thumbnail, it.kind) } ?: emptyList() },
+            restore = { values ->
+                if (values.size == 5) BrowseItem(
+                    browseId = values[0], title = values[1], subtitle = values[2],
+                    thumbnail = values[3], kind = values[4]
+                ) else null
+            }
+        )
+    ) { mutableStateOf(null) }
     var collectionTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var collectionLoading by remember { mutableStateOf(false) }
-    var libraryBucketOpen by remember { mutableStateOf(false) }
+    var libraryBucketOpen by rememberSaveable { mutableStateOf(false) }
 
     // Dialog states
     var showYtLogin by remember { mutableStateOf(false) }
@@ -403,6 +433,7 @@ private fun OpusMobileApp(
     }
 
     fun openBrowseCollection(item: BrowseItem) {
+        navDirection = 1
         openedCollection = item
         collectionTracks = emptyList()
         collectionLoading = true
@@ -412,17 +443,63 @@ private fun OpusMobileApp(
         }
     }
 
+    // A restored collection detail has its identity saved, but its transient track list does
+    // not. Re-fetch it after activity recreation instead of showing an empty detail page.
+    LaunchedEffect(openedCollection?.browseId, lib.settings.ytCookies) {
+        val item = openedCollection ?: return@LaunchedEffect
+        if (collectionTracks.isEmpty() && !collectionLoading) {
+            collectionLoading = true
+            try {
+                collectionTracks = searchEngine.browseCollection(item, lib.settings.ytCookies)
+            } finally {
+                collectionLoading = false
+            }
+        }
+    }
+
     LaunchedEffect(lib.settings.ytCookies) {
         loadHomeFeed(selectedMood)
     }
 
-    BackHandler(enabled = listenTogetherOpen || nowPlayingOpen || openedCollection != null || openedPlaylistId != null) {
-        when {
-            listenTogetherOpen -> listenTogetherOpen = false
-            nowPlayingOpen -> nowPlayingOpen = false
-            openedCollection != null -> openedCollection = null
-            openedPlaylistId != null -> openedPlaylistId = null
+    fun switchTab(target: Int) {
+        navDirection = 1
+        openedPlaylistId = null
+        openedCollection = null
+        if (navTab == 2 && libraryBucketOpen) {
+            closeLibraryBucketSignal++
         }
+        if (target != navTab) {
+            if (tabHistory.lastOrNull() != navTab) {
+                tabHistory.add(navTab)
+            }
+            if (tabHistory.size > 16) tabHistory.removeAt(0)
+            navTab = target
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        navDirection = -1
+        return when {
+            userSheetOpen -> { userSheetOpen = false; true }
+            listenTogetherOpen -> { listenTogetherOpen = false; true }
+            nowPlayingOpen -> { nowPlayingOpen = false; true }
+            openedCollection != null -> { openedCollection = null; true }
+            openedPlaylistId != null -> { openedPlaylistId = null; true }
+            navTab == 2 && libraryBucketOpen -> { closeLibraryBucketSignal++; true }
+            tabHistory.isNotEmpty() -> {
+                navTab = tabHistory.removeAt(tabHistory.lastIndex)
+                true
+            }
+            else -> false
+        }
+    }
+
+    BackHandler(
+        enabled = userSheetOpen || listenTogetherOpen || nowPlayingOpen ||
+            openedCollection != null || openedPlaylistId != null ||
+            (navTab == 2 && libraryBucketOpen) || tabHistory.isNotEmpty()
+    ) {
+        navigateBack()
     }
 
     val jumpBackIn = remember(lib.history, lib.liked) { homeRepo.jumpBackIn(lib) }
@@ -438,6 +515,7 @@ private fun OpusMobileApp(
         drawRect(colors.bg)
         drawContent()
     }
+    val haptic = LocalHapticFeedback.current
     val lgEnabled = lib.settings.liquidGlassEnabled
     val lgTint = lib.settings.liquidGlassTint
     val frostedGlassStyle = remember(colors.isDark, colors.bg) {
@@ -510,12 +588,65 @@ private fun OpusMobileApp(
             )
 
             val bottomPad = if (ui.currentTrack != null) 168.dp else 98.dp
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            val swipeBackThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
+            val canSwipeBack = !nowPlayingOpen && !listenTogetherOpen && !userSheetOpen &&
+                (openedCollection != null || openedPlaylistId != null || (navTab == 2 && libraryBucketOpen) || tabHistory.isNotEmpty())
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(canSwipeBack, navTab, openedCollection, openedPlaylistId, libraryBucketOpen, tabHistory.size) {
+                        if (!canSwipeBack) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var triggered = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull() ?: break
+                                if (!change.pressed) break
+                                if (change.isConsumed) {
+                                    totalDx = 0f
+                                    totalDy = 0f
+                                    continue
+                                }
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (!triggered && totalDx > swipeBackThresholdPx && totalDx > kotlin.math.abs(totalDy) * 1.35f) {
+                                    triggered = true
+                                    change.consume()
+                                    if (navigateBack()) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+            ) {
                 val activeCollection = openedCollection
                 val activePl = openedPlaylistId?.let { pid -> lib.playlists.find { it.id == pid } }
-                if (activeCollection != null) {
+                val navPageKey = Triple<String?, String?, Int>(activeCollection?.browseId, activePl?.id, navTab)
+                AnimatedContent(
+                    targetState = navPageKey,
+                    transitionSpec = {
+                        val dir = navDirection
+                        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { w -> dir * (w / 5) } +
+                            fadeIn(tween(230)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { w -> -dir * (w / 6) } +
+                                    fadeOut(tween(180))
+                            )
+                    },
+                    label = "opus_page_transition"
+                ) { (colId, plId, curTab) ->
+                    val curCollection = if (colId != null) activeCollection else null
+                    val curPl = if (plId != null) activePl else null
+                if (curCollection != null) {
                     BrowseCollectionContent(
-                        item = activeCollection,
+                        item = curCollection,
                         tracks = collectionTracks,
                         loading = collectionLoading,
                         currentTrackId = ui.currentTrack?.id,
@@ -537,9 +668,9 @@ private fun OpusMobileApp(
                         onShareTrack = { t -> shareTrackLink(t) },
                         bottomPadding = bottomPad
                     )
-                } else if (activePl != null) {
+                } else if (curPl != null) {
                     PlaylistDetailContent(
-                        playlist = activePl,
+                        playlist = curPl,
                         currentTrackId = ui.currentTrack?.id,
                         onBack = { openedPlaylistId = null },
                         onPlayList = { list, idx -> player.playList(list, idx) },
@@ -548,9 +679,9 @@ private fun OpusMobileApp(
                             player.playList(list, list.indices.random())
                         },
                         onDeletePlaylist = {
-                            store.deletePlaylist(activePl.id)
+                            store.deletePlaylist(curPl.id)
                             openedPlaylistId = null
-                            player.showToast("Deleted '${activePl.name}'")
+                            player.showToast("Deleted '${curPl.name}'")
                         },
                         onDownloadAll = { tracks -> player.downloadPlaylist(tracks) },
                         downloadProgress = ui.playlistDownloadProgress,
@@ -559,7 +690,7 @@ private fun OpusMobileApp(
                         onShareTrack = { t -> shareTrackLink(t) },
                         bottomPadding = bottomPad
                     )
-                } else when (navTab) {
+                } else when (curTab) {
                     0 -> HomeFeedContent(
                         moods = homeFeed.moods,
                         selectedMood = selectedMood,
@@ -609,6 +740,7 @@ private fun OpusMobileApp(
                         },
                         onOpenListenTogether = { listenTogetherOpen = true },
                         onBucketOpenChange = { libraryBucketOpen = it },
+                        closeBucketSignal = closeLibraryBucketSignal,
                         onDownloadAll = { tracks -> player.downloadPlaylist(tracks) },
                         downloadProgress = ui.playlistDownloadProgress,
                         onPlayNext = { t -> player.playNextInQueue(t) },
@@ -672,8 +804,10 @@ private fun OpusMobileApp(
                             store.clearDownloads()
                             player.showToast("Downloads deleted")
                         },
+                        onFeedback = { msg -> player.showToast(msg) },
                         bottomPadding = bottomPad
                     )
+                }
                 }
             }
         }
@@ -816,30 +950,107 @@ private fun OpusMobileApp(
                         )
                         .padding(4.dp)
                 ) {
+                    val density = LocalDensity.current
                     val slotWidth = maxWidth / dockTabs.size
-                    if (activeDockPos >= 0) {
-                        val targetX = slotWidth * activeDockPos
-                        val indicatorOffset by animateDpAsState(
-                            targetValue = targetX,
-                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f),
-                            label = "liquid_tab_pill"
-                        )
+                    val slotWidthPx = with(density) { slotWidth.toPx() }
+                    val maxPillOffsetPx = (slotWidthPx * (dockTabs.size - 1)).coerceAtLeast(0f)
+
+                    var isDraggingPill by remember { mutableStateOf(false) }
+                    var dragPillPx by remember { mutableFloatStateOf(0f) }
+                    var lastHapticSlot by remember { mutableIntStateOf(activeDockPos) }
+
+                    val targetX = if (isDraggingPill) {
+                        with(density) { dragPillPx.toDp() }
+                    } else if (activeDockPos >= 0) {
+                        slotWidth * activeDockPos
+                    } else {
+                        0.dp
+                    }
+                    val indicatorOffset by animateDpAsState(
+                        targetValue = targetX,
+                        animationSpec = if (isDraggingPill) spring(stiffness = 10000f) else spring(dampingRatio = 0.72f, stiffness = 340f),
+                        label = "liquid_tab_pill"
+                    )
+                    val pillAlpha by animateFloatAsState(
+                        targetValue = if (isDraggingPill || activeDockPos >= 0) 1f else 0f,
+                        animationSpec = tween(180),
+                        label = "liquid_tab_pill_alpha"
+                    )
+                    val isGliding = isDraggingPill || (activeDockPos >= 0 && kotlin.math.abs((indicatorOffset - (slotWidth * activeDockPos)).value) > 2f)
+                    val pillScaleX by animateFloatAsState(
+                        targetValue = if (isGliding) 1.07f else 1f,
+                        animationSpec = spring(dampingRatio = 0.70f, stiffness = 420f),
+                        label = "liquid_tab_pill_sx"
+                    )
+                    val pillScaleY by animateFloatAsState(
+                        targetValue = if (isGliding) 1.04f else 1f,
+                        animationSpec = spring(dampingRatio = 0.70f, stiffness = 420f),
+                        label = "liquid_tab_pill_sy"
+                    )
+
+                    if (pillAlpha > 0.01f) {
                         Box(
                             modifier = Modifier
                                 .offset(x = indicatorOffset)
                                 .width(slotWidth)
                                 .fillMaxHeight()
+                                .graphicsLayer {
+                                    alpha = pillAlpha
+                                    scaleX = pillScaleX
+                                    scaleY = pillScaleY
+                                }
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(colors.accent.copy(alpha = 0.20f))
-                                .border(0.75.dp, colors.accent.copy(alpha = 0.30f), RoundedCornerShape(999.dp))
+                                .background(colors.accent.copy(alpha = if (isDraggingPill) 0.28f else 0.20f))
+                                .border(0.75.dp, colors.accent.copy(alpha = if (isDraggingPill) 0.45f else 0.30f), RoundedCornerShape(999.dp))
                         )
+                    }
+                    val previewSlot = if (isDraggingPill && slotWidthPx > 0f) {
+                        ((dragPillPx + slotWidthPx * 0.5f) / slotWidthPx).toInt().coerceIn(0, dockTabs.lastIndex)
+                    } else {
+                        activeDockPos
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(dockTabs.size, slotWidthPx, activeDockPos) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { offset ->
+                                        isDraggingPill = true
+                                        val startPx = if (activeDockPos >= 0) {
+                                            activeDockPos * slotWidthPx
+                                        } else {
+                                            (offset.x - slotWidthPx * 0.5f).coerceIn(0f, maxPillOffsetPx)
+                                        }
+                                        dragPillPx = startPx
+                                        lastHapticSlot = activeDockPos
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragPillPx = (dragPillPx + dragAmount).coerceIn(0f, maxPillOffsetPx)
+                                        val curSlot = if (slotWidthPx > 0f) {
+                                            ((dragPillPx + slotWidthPx * 0.5f) / slotWidthPx).toInt().coerceIn(0, dockTabs.lastIndex)
+                                        } else 0
+                                        if (curSlot != lastHapticSlot) {
+                                            lastHapticSlot = curSlot
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val snappedSlot = if (slotWidthPx > 0f) {
+                                            ((dragPillPx + slotWidthPx * 0.5f) / slotWidthPx).toInt().coerceIn(0, dockTabs.lastIndex)
+                                        } else 0
+                                        isDraggingPill = false
+                                        switchTab(dockTabs[snappedSlot].first)
+                                    },
+                                    onDragCancel = {
+                                        isDraggingPill = false
+                                    }
+                                )
+                            }
                     ) {
-                        dockTabs.forEach { (idx, label, icon) ->
-                            val sel = navTab == idx
+                        dockTabs.forEachIndexed { slotIdx, (idx, label, icon) ->
+                            val sel = if (isDraggingPill) previewSlot == slotIdx else navTab == idx
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
@@ -848,9 +1059,7 @@ private fun OpusMobileApp(
                                     .fillMaxHeight()
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable {
-                                        openedPlaylistId = null
-                                        openedCollection = null
-                                        navTab = idx
+                                        switchTab(idx)
                                     }
                             ) {
                                 Icon(icon, contentDescription = label, tint = if (sel) colors.accent else colors.muted, modifier = Modifier.size(21.dp))
@@ -887,9 +1096,7 @@ private fun OpusMobileApp(
                         .clip(CircleShape)
                         .background(if (searchSel) colors.accent.copy(alpha = 0.22f) else Color.Transparent, CircleShape)
                         .clickable {
-                            openedPlaylistId = null
-                            openedCollection = null
-                            navTab = 1
+                            switchTab(1)
                         }
                 ) {
                     Icon(
@@ -991,15 +1198,11 @@ private fun OpusMobileApp(
                 },
                 onOpenLibrary = {
                     userSheetOpen = false
-                    openedPlaylistId = null
-                    openedCollection = null
-                    navTab = 2
+                    switchTab(2)
                 },
                 onOpenSettings = {
                     userSheetOpen = false
-                    openedPlaylistId = null
-                    openedCollection = null
-                    navTab = 3
+                    switchTab(3)
                 }
             )
         }

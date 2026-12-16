@@ -9,8 +9,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -124,6 +127,7 @@ fun OpusTopBar(
                     Image(
                         painter = painterResource(R.drawable.opus_logo),
                         contentDescription = "Opus",
+                        colorFilter = ColorFilter.tint(colors.text),
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -186,10 +190,13 @@ fun OpusTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: Track,
     isCurrent: Boolean,
+    isDownloaded: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
@@ -202,7 +209,10 @@ fun TrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .then(
+                if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                else Modifier.clickable(onClick = onClick)
+            )
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         AsyncImage(
@@ -222,13 +232,23 @@ fun TrackRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = track.channel,
-                color = colors.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (isDownloaded || !track.localFile.isNullOrBlank()) {
+                    Icon(
+                        Icons.Rounded.DownloadDone,
+                        contentDescription = "Available offline",
+                        tint = Color(0xFF34D399),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = track.channel,
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (track.durationStr.isNotBlank()) {
             Text(track.durationStr, color = colors.muted, fontSize = 12.sp)

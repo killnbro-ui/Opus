@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -32,8 +33,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -64,6 +69,7 @@ fun LibraryContent(
     onImportSpotify: () -> Unit,
     onOpenListenTogether: () -> Unit = {},
     onBucketOpenChange: (Boolean) -> Unit = {},
+    closeBucketSignal: Int = 0,
     onDownloadAll: ((List<Track>) -> Unit)? = null,
     downloadProgress: String? = null,
     onPlayNext: ((Track) -> Unit)? = null,
@@ -74,15 +80,19 @@ fun LibraryContent(
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
-    var section by remember { mutableIntStateOf(0) } // 0=Your library (Bento), 1=Playlists, 2=History, 3=Offline
-    var openedBucket by remember { mutableStateOf<String?>(null) } // "favorite", "most_played", "downloaded", "history"
+    var section by rememberSaveable { mutableIntStateOf(0) } // 0=Your library (Bento), 1=Playlists, 2=History, 3=Offline
+    var openedBucket by rememberSaveable { mutableStateOf<String?>(null) } // "favorite", "most_played", "downloaded", "history"
     LaunchedEffect(openedBucket) {
         onBucketOpenChange(openedBucket != null)
+    }
+    LaunchedEffect(closeBucketSignal) {
+        if (closeBucketSignal > 0) openedBucket = null
     }
     DisposableEffect(Unit) {
         onDispose { onBucketOpenChange(false) }
     }
 
+    val downloadedIds = remember(lib.downloads) { lib.downloads.map { it.id }.toSet() }
     val mostPlayed = remember(lib.history, lib.liked, lib.playCounts) {
         val pool = (lib.history + lib.liked).distinctBy { it.id }
         if (lib.playCounts.isEmpty()) pool.take(50)
@@ -113,6 +123,7 @@ fun LibraryContent(
             metaLine = "${tracks.size} tracks",
             heroArtUrl = tracks.firstOrNull()?.thumbnail ?: "",
             tracks = tracks,
+            downloadedIds = downloadedIds,
             loading = false,
             themeMode = lib.settings.themeMode,
             currentTrackId = currentTrackId,
@@ -317,70 +328,190 @@ fun LibraryContent(
             }
 
             1 -> {
+                var playlistSort by rememberSaveable { mutableIntStateOf(0) } // 0=Recent, 1=A-Z, 2=Most tracks
+                val sortedPlaylists = remember(lib.playlists, playlistSort) {
+                    when (playlistSort) {
+                        1 -> lib.playlists.sortedBy { it.name.lowercase() }
+                        2 -> lib.playlists.sortedByDescending { it.tracks.size }
+                        else -> lib.playlists
+                    }
+                }
                 LazyColumn(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = bottomPadding),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     item {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .liquidGlass(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onCreatePlaylist)
-                                .padding(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent)
-                            Spacer(Modifier.width(10.dp))
-                            Text("New Playlist", color = colors.text, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .liquidGlass(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onImportSpotify)
-                                .padding(14.dp)
-                        ) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = Color(0xFF1DB954))
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Import Spotify Playlist", color = colors.text, fontWeight = FontWeight.SemiBold)
-                                Text("Paste any public Spotify playlist link", color = colors.muted, fontSize = 11.sp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .liquidGlass(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onCreatePlaylist)
+                                    .padding(vertical = 12.dp, horizontal = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New Playlist", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.muted)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .liquidGlass(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onImportSpotify)
+                                    .padding(vertical = 12.dp, horizontal = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = Color(0xFF1DB954), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import Spotify", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
                         }
                     }
-                    items(lib.playlists, key = { it.id }) { pl ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .liquidGlass(RoundedCornerShape(14.dp))
-                                .clickable { onOpenPlaylist(pl) }
-                                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
-                        ) {
-                            val art = pl.tracks.firstOrNull()?.thumbnail
-                            if (art != null) {
-                                AsyncImage(
-                                    model = InnerTubeClient.upgradeThumbUrl(art),
-                                    contentDescription = pl.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+
+                    if (lib.playlists.isNotEmpty()) {
+                        item {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${lib.playlists.size} ${if (lib.playlists.size == 1) "playlist" else "playlists"}",
+                                    color = colors.muted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
-                            } else {
-                                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(0 to "Recent", 1 to "A–Z", 2 to "Most songs").forEach { (idx, label) ->
+                                        val sel = playlistSort == idx
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (sel) colors.accent.copy(alpha = 0.22f) else colors.glassTop)
+                                                .border(
+                                                    0.75.dp,
+                                                    if (sel) colors.accent.copy(alpha = 0.45f) else Color.Transparent,
+                                                    RoundedCornerShape(999.dp)
+                                                )
+                                                .clickable { playlistSort = idx }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (sel) colors.accent else colors.muted,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(pl.name, color = colors.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${pl.tracks.size} tracks", color = colors.muted, fontSize = 12.sp)
+                        }
+
+                        items(sortedPlaylists, key = { it.id }) { pl ->
+                            val offlineCount = remember(pl.tracks, downloadedIds) {
+                                pl.tracks.count { downloadedIds.contains(it.id) || !it.localFile.isNullOrBlank() }
                             }
-                            IconButton(onClick = { if (pl.tracks.isNotEmpty()) onPlayList(pl.tracks, 0) }) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play all", tint = colors.text)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlass(RoundedCornerShape(16.dp))
+                                    .clickable { onOpenPlaylist(pl) }
+                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                            ) {
+                                val art = pl.tracks.firstOrNull()?.thumbnail
+                                if (!art.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = InnerTubeClient.upgradeThumbUrl(art),
+                                        contentDescription = pl.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(11.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(colors.glassTop)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = colors.muted, modifier = Modifier.size(24.dp))
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(pl.name, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(2.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("${pl.tracks.size} ${if (pl.tracks.size == 1) "track" else "tracks"}", color = colors.muted, fontSize = 12.sp)
+                                        if (offlineCount > 0) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(Color(0xFF34D399).copy(alpha = 0.16f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(11.dp))
+                                                Text(
+                                                    if (offlineCount == pl.tracks.size) "Offline" else "$offlineCount offline",
+                                                    color = Color(0xFF34D399),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { if (pl.tracks.isNotEmpty()) onPlayList(pl.tracks, 0) },
+                                    enabled = pl.tracks.isNotEmpty()
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play all",
+                                        tint = if (pl.tracks.isNotEmpty()) colors.text else colors.muted.copy(alpha = 0.4f)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        item {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 36.dp, start = 16.dp, end = 16.dp)
+                                    .liquidGlass(RoundedCornerShape(22.dp))
+                                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent.copy(alpha = 0.16f))
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = colors.accent, modifier = Modifier.size(26.dp))
+                                }
+                                Text("No playlists yet", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Create a playlist to group your favorite songs, or import an existing public Spotify playlist.",
+                                    color = colors.muted,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    lineHeight = 18.sp
+                                )
                             }
                         }
                     }
@@ -394,10 +525,46 @@ fun LibraryContent(
                 var selectedIds by remember(section) { mutableStateOf(setOf<String>()) }
 
                 if (list.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(if (isOfflineTab) "No offline songs yet" else "Nothing here yet", color = colors.muted)
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(RoundedCornerShape(22.dp))
+                                .padding(horizontal = 22.dp, vertical = 28.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    if (isOfflineTab) Icons.Rounded.DownloadDone else Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Text(
+                                if (isOfflineTab) "No offline tracks yet" else "Your listening history is empty",
+                                color = colors.text,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                if (isOfflineTab) "Download tracks from Now Playing or any playlist to listen without internet, or import audio files from your phone."
+                                else "Songs you play will appear here so you can jump back in anytime.",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 18.sp
+                            )
                             if (isOfflineTab && onImportLocalAudio != null) {
+                                Spacer(Modifier.height(4.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -485,12 +652,19 @@ fun LibraryContent(
                                     }
                                 }
                             } else {
-                                Text(
-                                    text = "${list.size} offline tracks",
-                                    color = colors.muted,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Column {
+                                    Text(
+                                        text = "${list.size} offline ${if (list.size == 1) "track" else "tracks"}",
+                                        color = colors.text,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Long-press a track to multi-select",
+                                        color = colors.muted,
+                                        fontSize = 10.sp
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (onImportLocalAudio != null) {
                                         Row(
@@ -568,6 +742,11 @@ fun LibraryContent(
                                 TrackRow(
                                     track = t,
                                     isCurrent = t.id == currentTrackId,
+                                    isDownloaded = isOfflineTab || downloadedIds.contains(t.id),
+                                    onLongClick = if (isOfflineTab && onRemoveDownloads != null) ({
+                                        selectMode = true
+                                        selectedIds = setOf(t.id)
+                                    }) else null,
                                     onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
                                     onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
                                     onShare = onShareTrack?.let { cb -> { cb(t) } },
@@ -727,6 +906,7 @@ private fun MirrorGlassCollectionScaffold(
     metaLine: String,
     heroArtUrl: String,
     tracks: List<Track>,
+    downloadedIds: Set<String> = emptySet(),
     loading: Boolean,
     themeMode: Int,
     currentTrackId: String?,
@@ -762,59 +942,85 @@ private fun MirrorGlassCollectionScaffold(
     val upgradedArt = remember(heroArtUrl) {
         if (heroArtUrl.isNotBlank()) InnerTubeClient.upgradeThumbUrl(heroArtUrl) else ""
     }
-    val darkBase = Color(0xFF120B12)
+    val accentIsBright = colors.accent.luminance() > 0.52f
+    val playBtnFg = if (accentIsBright) Color(0xFF0E1016) else Color.White
+    val heroShadow = Shadow(
+        color = if (colors.isDark) Color.Black.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.65f),
+        offset = Offset(0f, 1.5f),
+        blurRadius = 8f
+    )
+    val glassPillBg = if (colors.isDark) colors.glassBase.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.58f)
+    val glassPillBorder = colors.glassRim
 
-    Box(modifier = Modifier.fillMaxSize().background(darkBase)) {
+    Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
+        // Whole-screen translucent blurred album-art backdrop (continuous, zero seams)
+        if (upgradedArt.isNotBlank()) {
+            AsyncImage(
+                model = upgradedArt,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.45f
+                        scaleY = 1.45f
+                        alpha = if (themeMode == 3) 0.34f else if (colors.isDark) 0.52f else 0.38f
+                    }
+                    .then(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Modifier.blur(75.dp, BlurredEdgeTreatment.Unbounded)
+                        } else Modifier
+                    )
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.42f to colors.bg.copy(alpha = if (colors.isDark) 0.26f else 0.42f),
+                        1.00f to colors.bg.copy(alpha = if (colors.isDark) 0.44f else 0.58f)
+                    )
+                )
+        )
+
         LazyColumn(
             contentPadding = PaddingValues(bottom = bottomPadding),
-            modifier = Modifier.fillMaxSize().background(darkBase)
+            modifier = Modifier.fillMaxSize()
         ) {
-            // Unified Seamless Hero + Mirror Glass Reflection Header (100% seamless into darkBase on bright & dark covers!)
+            // Unified Seamless Hero + Mirror Glass Reflection Header melting into blur-transparent body
             item {
-                Column(modifier = Modifier.fillMaxWidth().background(darkBase)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(470.dp)
-                            .background(darkBase)
                     ) {
                         if (upgradedArt.isNotBlank()) {
-                            // 1. Top full-bleed artwork (clipped cleanly, then melted smoothly by the unified gradient overlay below)
+                            // Top artwork dissolved seamlessly into the full-bleed blurred backdrop via DstIn alpha mask
                             AsyncImage(
                                 model = upgradedArt,
                                 contentDescription = title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(310.dp)
+                                    .height(360.dp)
                                     .align(Alignment.TopCenter)
-                            )
-
-                            // 2. Soft mirrored reflection directly below the artwork (bounded, subtle, melted into darkBase)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(160.dp)
-                                    .align(Alignment.BottomCenter)
-                                    .clip(RoundedCornerShape(0.dp))
-                            ) {
-                                AsyncImage(
-                                    model = upgradedArt,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            scaleY = -1f
-                                            alpha = 0.38f
-                                        }
-                                        .then(
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                                Modifier.blur(20.dp, BlurredEdgeTreatment.Rectangle)
-                                            } else Modifier
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.00f to Color.Black,
+                                                0.45f to Color.Black,
+                                                0.78f to Color.Black.copy(alpha = 0.35f),
+                                                1.00f to Color.Transparent
+                                            ),
+                                            blendMode = BlendMode.DstIn
                                         )
-                                )
-                            }
+                                    }
+                            )
                         } else {
                             Box(
                                 modifier = Modifier
@@ -823,7 +1029,7 @@ private fun MirrorGlassCollectionScaffold(
                                     .align(Alignment.TopCenter)
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(Color(0xFF261730), darkBase)
+                                            listOf(colors.accent.copy(alpha = 0.28f), Color.Transparent)
                                         )
                                     )
                             ) {
@@ -845,13 +1051,9 @@ private fun MirrorGlassCollectionScaffold(
                                 .fillMaxSize()
                                 .background(
                                     Brush.verticalGradient(
-                                        0.00f to Color.Black.copy(alpha = 0.42f),
-                                        0.16f to Color.Transparent,
-                                        0.42f to Color.Transparent,
-                                        0.58f to darkBase.copy(alpha = 0.55f),
-                                        0.68f to darkBase.copy(alpha = 0.86f),
-                                        0.84f to darkBase.copy(alpha = 0.96f),
-                                        1.00f to darkBase
+                                        0.00f to Color.Black.copy(alpha = 0.28f),
+                                        0.20f to Color.Transparent,
+                                        1.00f to Color.Transparent
                                     )
                                 )
                         )
@@ -866,32 +1068,35 @@ private fun MirrorGlassCollectionScaffold(
                         ) {
                             Text(
                                 text = title,
-                                color = Color.White,
+                                color = colors.text,
                                 fontSize = 23.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(shadow = heroShadow)
                             )
                             if (subtitle.isNotBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 Text(
                                     text = subtitle,
-                                    color = Color.White.copy(alpha = 0.82f),
+                                    color = colors.text.copy(alpha = 0.84f),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(shadow = heroShadow)
                                 )
                             }
                             if (metaLine.isNotBlank()) {
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = metaLine,
-                                    color = Color.White.copy(alpha = 0.56f),
+                                    color = colors.muted,
                                     fontSize = 12.sp,
-                                    textAlign = TextAlign.Center
+                                    textAlign = TextAlign.Center,
+                                    style = TextStyle(shadow = heroShadow)
                                 )
                             }
 
@@ -907,11 +1112,11 @@ private fun MirrorGlassCollectionScaffold(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                        .background(glassPillBg)
+                                        .border(1.dp, glassPillBorder, CircleShape)
                                         .clickable(enabled = tracks.isNotEmpty(), onClick = onShufflePlay)
                                 ) {
-                                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = Color.White, modifier = Modifier.size(22.dp))
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = colors.text, modifier = Modifier.size(22.dp))
                                 }
 
                                 Row(
@@ -921,12 +1126,12 @@ private fun MirrorGlassCollectionScaffold(
                                         .width(136.dp)
                                         .height(48.dp)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White)
+                                        .background(colors.accent)
                                         .clickable(enabled = tracks.isNotEmpty(), onClick = onPlayAll)
                                 ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF111111), modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = playBtnFg, modifier = Modifier.size(24.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Play", color = Color(0xFF111111), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text("Play", color = playBtnFg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
 
                                 if (onDownloadAll != null && tracks.isNotEmpty()) {
@@ -935,18 +1140,18 @@ private fun MirrorGlassCollectionScaffold(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.14f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                            .background(glassPillBg)
+                                            .border(1.dp, glassPillBorder, CircleShape)
                                             .clickable(enabled = downloadProgress == null) { onDownloadAll(tracks) }
                                     ) {
                                         if (downloadProgress != null) {
                                             CircularProgressIndicator(
-                                                color = Color.White,
+                                                color = colors.accent,
                                                 strokeWidth = 2.dp,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         } else {
-                                            Icon(Icons.Rounded.Download, contentDescription = "Download all offline", tint = Color.White, modifier = Modifier.size(21.dp))
+                                            Icon(Icons.Rounded.Download, contentDescription = "Download all offline", tint = colors.text, modifier = Modifier.size(21.dp))
                                         }
                                     }
                                 }
@@ -957,22 +1162,33 @@ private fun MirrorGlassCollectionScaffold(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.14f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                            .background(glassPillBg)
+                                            .border(1.dp, glassPillBorder, CircleShape)
                                             .clickable(onClick = onSecondaryAction)
                                     ) {
-                                        Icon(secondaryActionIcon, contentDescription = secondaryActionLabel, tint = Color.White, modifier = Modifier.size(21.dp))
+                                        Icon(secondaryActionIcon, contentDescription = secondaryActionLabel, tint = colors.text, modifier = Modifier.size(21.dp))
                                     }
                                 }
                             }
                             if (!downloadProgress.isNullOrBlank()) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = downloadProgress,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Spacer(Modifier.height(12.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(glassPillBg)
+                                        .border(1.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = downloadProgress,
+                                        color = colors.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -983,19 +1199,19 @@ private fun MirrorGlassCollectionScaffold(
                             value = filterQuery,
                             onValueChange = { filterQuery = it },
                             singleLine = true,
-                            placeholder = { Text("Filter tracks…", color = Color.White.copy(alpha = 0.45f)) },
+                            placeholder = { Text("Filter tracks…", color = colors.muted) },
                             trailingIcon = {
                                 if (filterQuery.isNotEmpty()) {
                                     IconButton(onClick = { filterQuery = "" }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color.White)
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = colors.text)
                                     }
                                 }
                             },
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = Color.White.copy(alpha = 0.45f),
-                                unfocusedBorderColor = Color.White.copy(alpha = 0.18f)
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text,
+                                focusedBorderColor = colors.accent.copy(alpha = 0.70f),
+                                unfocusedBorderColor = glassPillBorder
                             ),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
@@ -1012,7 +1228,7 @@ private fun MirrorGlassCollectionScaffold(
                     ) {
                         Text(
                             text = if (selectMode) "${selectedIds.size} selected" else "${filteredTracks.size} tracks",
-                            color = if (selectMode) colors.accent else Color.White.copy(alpha = 0.72f),
+                            color = if (selectMode) colors.accent else colors.text.copy(alpha = 0.80f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1029,7 +1245,7 @@ private fun MirrorGlassCollectionScaffold(
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
-                                        Text(if (allSel) "Clear" else "All", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(if (allSel) "Clear" else "All", color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                     if (selectedIds.isNotEmpty()) {
                                         Row(
@@ -1056,7 +1272,7 @@ private fun MirrorGlassCollectionScaffold(
                                             .clickable { selectMode = false; selectedIds = emptySet() }
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
-                                        Text("Done", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Done", color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             } else {
@@ -1067,12 +1283,12 @@ private fun MirrorGlassCollectionScaffold(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(colors.accent.copy(alpha = 0.28f))
+                                                .background(colors.accent)
                                                 .clickable(onClick = onImportLocalAudio)
                                                 .padding(horizontal = 11.dp, vertical = 5.dp)
                                         ) {
-                                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                            Text("Import", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            Icon(Icons.Rounded.Add, contentDescription = null, tint = playBtnFg, modifier = Modifier.size(14.dp))
+                                            Text("Import", color = playBtnFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                     if (onRemoveDownloads != null && filteredTracks.isNotEmpty()) {
@@ -1085,8 +1301,8 @@ private fun MirrorGlassCollectionScaffold(
                                                 .clickable { selectMode = true; selectedIds = emptySet() }
                                                 .padding(horizontal = 11.dp, vertical = 5.dp)
                                         ) {
-                                            Icon(Icons.Rounded.Checklist, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                            Text("Select & delete", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            Icon(Icons.Rounded.Checklist, contentDescription = null, tint = colors.text, modifier = Modifier.size(14.dp))
+                                            Text("Select & delete", color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
@@ -1108,8 +1324,49 @@ private fun MirrorGlassCollectionScaffold(
                 }
             } else if (filteredTracks.isEmpty()) {
                 item {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        Text("No tracks available", color = Color.White.copy(alpha = 0.55f))
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 32.dp)
+                            .liquidGlass(RoundedCornerShape(20.dp))
+                            .padding(horizontal = 20.dp, vertical = 24.dp)
+                    ) {
+                        Icon(
+                            if (filterQuery.isNotBlank()) Icons.Rounded.SearchOff else Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            if (filterQuery.isNotBlank()) "No tracks match '$filterQuery'" else "No tracks here yet",
+                            color = colors.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        if (filterQuery.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.accent.copy(alpha = 0.22f))
+                                    .clickable { filterQuery = "" }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text("Clear filter", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else if (onImportLocalAudio != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.accent)
+                                    .clickable(onClick = onImportLocalAudio)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text("Import local audio", color = playBtnFg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             } else {
@@ -1132,7 +1389,7 @@ private fun MirrorGlassCollectionScaffold(
                                 },
                                 colors = CheckboxDefaults.colors(
                                     checkedColor = colors.accent,
-                                    uncheckedColor = Color.White.copy(alpha = 0.6f)
+                                    uncheckedColor = colors.muted
                                 )
                             )
                             AsyncImage(
@@ -1143,14 +1400,19 @@ private fun MirrorGlassCollectionScaffold(
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(t.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(t.channel, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(t.title, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(t.channel, color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     } else {
                         TrackRow(
                             track = t,
                             isCurrent = t.id == currentTrackId,
+                            isDownloaded = downloadedIds.contains(t.id) || onRemoveDownloads != null,
+                            onLongClick = if (onRemoveDownloads != null) ({
+                                selectMode = true
+                                selectedIds = setOf(t.id)
+                            }) else null,
                             onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
                             onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
                             onShare = onShareTrack?.let { cb -> { cb(t) } },
@@ -1177,11 +1439,11 @@ private fun MirrorGlassCollectionScaffold(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.34f))
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                    .background(glassPillBg)
+                    .border(1.dp, glassPillBorder, CircleShape)
                     .clickable(onClick = onBack)
             ) {
-                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(26.dp))
+                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Back", tint = colors.text, modifier = Modifier.size(26.dp))
             }
 
             Spacer(Modifier.weight(1f))
@@ -1191,15 +1453,15 @@ private fun MirrorGlassCollectionScaffold(
                 modifier = Modifier
                     .height(42.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black.copy(alpha = 0.34f))
-                    .border(1.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(999.dp))
+                    .background(glassPillBg)
+                    .border(1.dp, glassPillBorder, RoundedCornerShape(999.dp))
                     .padding(horizontal = 6.dp)
             ) {
                 IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) filterQuery = "" }, modifier = Modifier.size(38.dp)) {
                     Icon(
                         if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
                         contentDescription = "Filter tracks",
-                        tint = Color.White,
+                        tint = colors.text,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1208,7 +1470,7 @@ private fun MirrorGlassCollectionScaffold(
                         Icon(
                             secondaryActionIcon,
                             contentDescription = secondaryActionLabel,
-                            tint = Color.White,
+                            tint = colors.text,
                             modifier = Modifier.size(20.dp)
                         )
                     }

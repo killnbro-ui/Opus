@@ -256,7 +256,7 @@ fun SearchScreen(
                     }
                 }
             } else if (bundle != null) {
-                val res = bundle!!
+                val res = bundle ?: return@LazyColumn
                 if (res.collections.isEmpty() && res.tracks.isEmpty()) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {

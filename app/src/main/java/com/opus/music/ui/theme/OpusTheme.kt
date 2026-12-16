@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -169,7 +170,16 @@ fun OpusTheme(
         else -> DarkGlassColors
     }
     val customAccent = parseHexColorOrNull(customAccentHex)
-    val glass = if (customAccent != null) baseGlass.copy(accent = customAccent) else baseGlass
+    val resolvedAccent = if (customAccent != null) {
+        ensureReadableAccent(
+            accent = customAccent,
+            isDark = baseGlass.isDark,
+            isBabyPink = themeMode == 2
+        )
+    } else {
+        baseGlass.accent
+    }
+    val glass = baseGlass.copy(accent = resolvedAccent)
     val scheme = if (glass.isDark) {
         darkColorScheme(
             primary = glass.accent,
@@ -189,5 +199,40 @@ fun OpusTheme(
     }
     CompositionLocalProvider(LocalOpusColors provides glass) {
         MaterialTheme(colorScheme = scheme, typography = OpusTypography, content = content)
+    }
+}
+
+/**
+ * Adapts a user-chosen accent color so selected tabs, chips, icons, and active track titles
+ * stay crisp and legible on Light and Baby Pink themes (e.g. when the user picked White in Dark/AMOLED mode).
+ */
+fun ensureReadableAccent(accent: Color, isDark: Boolean, isBabyPink: Boolean = false): Color {
+    val lum = accent.luminance()
+    val hsv = FloatArray(3)
+    android.graphics.Color.RGBToHSV(
+        (accent.red * 255f).roundToInt().coerceIn(0, 255),
+        (accent.green * 255f).roundToInt().coerceIn(0, 255),
+        (accent.blue * 255f).roundToInt().coerceIn(0, 255),
+        hsv
+    )
+    if (!isDark) {
+        // Near-white or low-saturation light accents vanish on Light / Baby Pink surfaces
+        if (hsv[1] < 0.16f && lum > 0.55f) {
+            return if (isBabyPink) Color(0xFFD81B60) else Color(0xFF18181F)
+        }
+        // Bright saturated accents (e.g. pastel mint, yellow, frost): preserve hue, deepen value for WCAG contrast
+        if (lum > 0.42f) {
+            val deepenedV = (hsv[2] * 0.62f).coerceIn(0.32f, 0.62f)
+            val boostedS = hsv[1].coerceAtLeast(0.55f).coerceAtMost(0.92f)
+            return Color.hsv(hsv[0], boostedS, deepenedV)
+        }
+        return accent
+    } else {
+        // Guard against near-black custom accents on Dark / AMOLED backgrounds
+        if (lum < 0.14f) {
+            val liftedV = hsv[2].coerceAtLeast(0.72f)
+            return Color.hsv(hsv[0], hsv[1], liftedV)
+        }
+        return accent
     }
 }

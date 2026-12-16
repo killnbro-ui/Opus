@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -22,8 +23,10 @@ data class SpotifyImportResult(
 
 class SpotifyImporter(private val innerTube: InnerTubeClient) {
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
+        // Redirects are followed manually in resolvePlaylistId so short links cannot redirect
+        // this importer to arbitrary hosts or private-network endpoints.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -31,32 +34,47 @@ class SpotifyImporter(private val innerTube: InnerTubeClient) {
     private val browserUa =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+    private fun isSpotifyHost(host: String): Boolean {
+        val normalized = host.lowercase()
+        return normalized == "spotify.com" || normalized.endsWith(".spotify.com") ||
+            normalized == "spotify.link" || normalized.endsWith(".spotify.link") ||
+            normalized == "spotify.app.link" || normalized.endsWith(".spotify.app.link")
+    }
+
     private fun extractPlaylistId(raw: String): String? {
         val input = raw.trim()
-        // Handle spotify:playlist:<id>
         Regex("spotify:playlist:([A-Za-z0-9]+)").find(input)?.let { return it.groupValues[1] }
-        // Handle open.spotify.com/playlist/<id> or embed/playlist/<id>
-        Regex("playlist/([A-Za-z0-9]+)").find(input)?.let { return it.groupValues[1] }
-        // Handle bare 22-char base62 ID
         if (input.matches(Regex("^[A-Za-z0-9]{22}$"))) return input
+
+        val url = input.toHttpUrlOrNull() ?: return null
+        if (url.scheme != "https" || !isSpotifyHost(url.host)) return null
+        Regex("playlist/([A-Za-z0-9]+)").find(url.encodedPath)?.let { return it.groupValues[1] }
         return null
     }
 
     private fun resolvePlaylistId(rawUrl: String): String? {
         extractPlaylistId(rawUrl)?.let { return it }
-        // Follow short links like spotify.link/... or spotify.app.link/...
-        if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-            return try {
-                val req = Request.Builder().url(rawUrl.trim()).header("User-Agent", browserUa).build()
-                client.newCall(req).execute().use { resp ->
-                    extractPlaylistId(resp.request.url.toString())
-                        ?: resp.body?.string()?.let { extractPlaylistId(it) }
+        var current = rawUrl.trim().toHttpUrlOrNull() ?: return null
+        if (current.scheme != "https" || !isSpotifyHost(current.host)) return null
+
+        // Resolve only a small, bounded chain of HTTPS redirects on Spotify-owned domains.
+        repeat(6) {
+            val request = Request.Builder().url(current).header("User-Agent", browserUa).build()
+            client.newCall(request).execute().use { response ->
+                if (response.isRedirect) {
+                    val location = response.header("Location") ?: return null
+                    val next = current.resolve(location) ?: return null
+                    if (next.scheme != "https" || !isSpotifyHost(next.host)) return null
+                    current = next
+                } else {
+                    if (!response.isSuccessful) return null
+                    extractPlaylistId(response.request.url.toString())?.let { return it }
+                    val html = response.body?.string().orEmpty()
+                    return Regex("playlist/([A-Za-z0-9]{22})").find(html)?.groupValues?.get(1)
                 }
-            } catch (_: Exception) {
-                null
             }
         }
-        return null
+        return extractPlaylistId(current.toString())
     }
 
     /**

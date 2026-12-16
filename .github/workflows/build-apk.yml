@@ -33,22 +33,16 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "Detected Android version: $VER"
 
-      - name: Prepare signing keystore (persistent secret if configured, else fallback)
+      - name: Prepare persistent release keystore
         env:
           KEYSTORE_B64: ${{ secrets.OPUS_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > opus-release.keystore
-            echo "Using persistent release keystore from GitHub Secrets."
-          else
-            echo "WARNING: OPUS_KEYSTORE_BASE64 secret not set — generating temporary keystore."
-            keytool -genkeypair -v \
-              -keystore opus-release.keystore \
-              -alias opus \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass opus1234 -keypass opus1234 \
-              -dname "CN=Opus, OU=Music, O=Opus, L=Web, S=Web, C=IN"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::OPUS_KEYSTORE_BASE64 is required. Refusing to publish an APK signed with a temporary key."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > opus-release.keystore
+          test -s opus-release.keystore
 
       - name: Build minified release APK
         env:

@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -144,10 +146,16 @@ fun SettingsContent(
     sleepTimerLabel: String = "",
     onSetSleepTimer: (Int) -> Unit = {},
     onOpenSystemEqualizer: () -> Unit = {},
+    onFeedback: (String) -> Unit = {},
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
     val uriHandler = LocalUriHandler.current
+    val haptic = LocalHapticFeedback.current
+    fun notifyChange(msg: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onFeedback(msg)
+    }
     val settings = lib.settings
     var confirm by remember { mutableStateOf<String?>(null) } // "history" | "downloads" | "unlink"
     var showSleepDialog by remember { mutableStateOf(false) }
@@ -165,15 +173,34 @@ fun SettingsContent(
         }
 
         item {
-            SettingsSection("Appearance") {
+            SettingsSection("Appearance & Visuals") {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("Theme", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Theme", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                        if (settings.themeMode != 0) {
+                            Text(
+                                "Reset",
+                                color = colors.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.glassTop)
+                                    .clickable { onSetTheme(0); notifyChange("Theme reset to Dark") }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                     val themeRows = listOf(
                         listOf(0 to "Dark", 1 to "Light"),
@@ -194,7 +221,7 @@ fun SettingsContent(
                                             if (sel) colors.glassTop else Color.Transparent,
                                             RoundedCornerShape(999.dp)
                                         )
-                                        .clickable { onSetTheme(idx) }
+                                        .clickable { onSetTheme(idx); notifyChange("Theme: $label") }
                                         .padding(vertical = 8.dp)
                                 ) {
                                     Text(
@@ -210,18 +237,43 @@ fun SettingsContent(
                 }
                 AccentColorPickerSection(
                     accentHex = settings.accentColorHex,
-                    onSelectHex = { hex -> onUpdateSettings { it.copy(accentColorHex = hex) } }
+                    onSelectHex = { hex ->
+                        onUpdateSettings { it.copy(accentColorHex = hex) }
+                        if (hex.isBlank()) notifyChange("Accent color reset to default")
+                    }
                 )
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("Now Playing UI style", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Switch between Classic, M3 Expressive, or Blur Liquid Glass", color = colors.muted, fontSize = 11.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Now Playing UI style", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("Choose the layout for the full-screen player", color = colors.muted, fontSize = 11.sp)
+                            }
+                        }
+                        if (settings.playerStyle != 0) {
+                            Text(
+                                "Reset",
+                                color = colors.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.glassTop)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(playerStyle = 0) }
+                                        notifyChange("Player style reset to Classic")
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
                         }
                     }
                     Row(
@@ -242,7 +294,10 @@ fun SettingsContent(
                                         if (sel) colors.glassTop else Color.Transparent,
                                         RoundedCornerShape(999.dp)
                                     )
-                                    .clickable { onUpdateSettings { it.copy(playerStyle = idx) } }
+                                    .clickable {
+                                        onUpdateSettings { it.copy(playerStyle = idx) }
+                                        notifyChange("Now Playing: $label")
+                                    }
                                     .padding(vertical = 8.dp, horizontal = 4.dp)
                             ) {
                                 Text(
@@ -258,13 +313,20 @@ fun SettingsContent(
                 }
                 SettingRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "Enable Liquid Glass",
-                    subtitle = "Real-time glass refraction on Android 13+ · frosted blur on older devices",
-                    onClick = { onUpdateSettings { it.copy(liquidGlassEnabled = !it.liquidGlassEnabled) } },
+                    title = "Liquid Glass",
+                    subtitle = "Real-time translucent refraction on Android 13+ (frosted blur on older phones). Turn off for higher battery efficiency.",
+                    onClick = {
+                        val next = !settings.liquidGlassEnabled
+                        onUpdateSettings { it.copy(liquidGlassEnabled = next) }
+                        notifyChange(if (next) "Liquid Glass enabled" else "Liquid Glass disabled")
+                    },
                     trailing = {
                         Switch(
                             checked = settings.liquidGlassEnabled,
-                            onCheckedChange = { v -> onUpdateSettings { it.copy(liquidGlassEnabled = v) } },
+                            onCheckedChange = { v ->
+                                onUpdateSettings { it.copy(liquidGlassEnabled = v) }
+                                notifyChange(if (v) "Liquid Glass enabled" else "Liquid Glass disabled")
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = colors.accent
@@ -282,17 +344,38 @@ fun SettingsContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Liquid Glass look", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                when {
-                                    settings.liquidGlassTint < 0.25f -> "Clear"
-                                    settings.liquidGlassTint > 0.65f -> "Tinted"
-                                    else -> "Balanced"
-                                },
-                                color = colors.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text("Glass tint intensity", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("Lower is clearer; higher improves text contrast over bright art", color = colors.muted, fontSize = 11.sp)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    when {
+                                        settings.liquidGlassTint < 0.25f -> "Clear"
+                                        settings.liquidGlassTint > 0.65f -> "Tinted"
+                                        else -> "Balanced"
+                                    },
+                                    color = colors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (kotlin.math.abs(settings.liquidGlassTint - 0.36f) > 0.03f) {
+                                    Text(
+                                        "Reset",
+                                        color = colors.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.glassTop)
+                                            .clickable {
+                                                onUpdateSettings { it.copy(liquidGlassTint = 0.36f) }
+                                                notifyChange("Glass tint reset to Balanced")
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                         }
                         Slider(
                             value = settings.liquidGlassTint,
@@ -306,6 +389,19 @@ fun SettingsContent(
                         )
                     }
                 }
+                SettingSwitchRow(
+                    Icons.Rounded.AutoAwesome, "Artwork glow",
+                    "Soft blurred album-art ambient glow behind tabs (Android 12+)",
+                    settings.glowEnabled
+                ) { v ->
+                    onUpdateSettings { it.copy(glowEnabled = v) }
+                    notifyChange(if (v) "Artwork glow enabled" else "Artwork glow disabled")
+                }
+            }
+        }
+
+        item {
+            SettingsSection("Profile") {
                 val hasAvatar = settings.profileAvatarPath.isNotBlank() && File(settings.profileAvatarPath).exists()
                 SettingRow(
                     icon = Icons.Rounded.AccountCircle,
@@ -330,11 +426,6 @@ fun SettingsContent(
                         }
                     }
                 )
-                SettingSwitchRow(
-                    Icons.Rounded.AutoAwesome, "Artwork glow",
-                    "Blurred album-art background (Android 12+)",
-                    settings.glowEnabled
-                ) { v -> onUpdateSettings { it.copy(glowEnabled = v) } }
             }
         }
 
@@ -342,9 +433,12 @@ fun SettingsContent(
             SettingsSection("Playback & Audio") {
                 SettingSwitchRow(
                     Icons.Rounded.AllInclusive, "Gapless playback",
-                    "Pre-buffer next track for seamless album transitions",
+                    "Pre-buffer the next song to eliminate silence between album tracks",
                     settings.gaplessPlayback
-                ) { v -> onUpdateSettings { it.copy(gaplessPlayback = v) } }
+                ) { v ->
+                    onUpdateSettings { it.copy(gaplessPlayback = v) }
+                    notifyChange(if (v) "Gapless playback enabled" else "Gapless playback disabled")
+                }
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -355,17 +449,42 @@ fun SettingsContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
-                            Text("Crossfade", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Column {
+                                Text("Crossfade", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Smoothly blends the end of one song into the next (3–6s recommended for playlists)",
+                                    color = colors.muted,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
-                        Text(
-                            if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s",
-                            color = colors.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s",
+                                color = colors.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (settings.crossfadeSeconds > 0) {
+                                Text(
+                                    "Reset",
+                                    color = colors.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.glassTop)
+                                        .clickable {
+                                            onUpdateSettings { it.copy(crossfadeSeconds = 0) }
+                                            notifyChange("Crossfade reset to Off")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                     Slider(
                         value = settings.crossfadeSeconds.toFloat(),
@@ -396,16 +515,22 @@ fun SettingsContent(
                 )
 
                 SettingSwitchRow(
-                    Icons.Rounded.Subtitles, "Lyrics",
-                    "Fetch synced lyrics for the playing song",
+                    Icons.Rounded.Subtitles, "Synced lyrics",
+                    "Automatically fetch live timestamped lyrics via LRCLIB",
                     settings.lyricsEnabled
-                ) { v -> onUpdateSettings { it.copy(lyricsEnabled = v) } }
+                ) { v ->
+                    onUpdateSettings { it.copy(lyricsEnabled = v) }
+                    notifyChange(if (v) "Lyrics enabled" else "Lyrics disabled")
+                }
 
                 SettingSwitchRow(
                     Icons.Rounded.GraphicEq, "Skip non-music segments",
-                    "SponsorBlock: skips intros, sponsors and silence",
+                    "SponsorBlock automatically skips intros, sponsors, and silence",
                     settings.sponsorBlock
-                ) { v -> onUpdateSettings { it.copy(sponsorBlock = v) } }
+                ) { v ->
+                    onUpdateSettings { it.copy(sponsorBlock = v) }
+                    notifyChange(if (v) "SponsorBlock enabled" else "SponsorBlock disabled")
+                }
 
                 SettingRow(
                     icon = Icons.Rounded.Tune,
@@ -418,12 +543,12 @@ fun SettingsContent(
         }
 
         item {
-            SettingsSection("YouTube Music account") {
+            SettingsSection("Account & Storage") {
                 val linked = settings.ytCookies.isNotBlank()
                 SettingRow(
                     icon = if (linked) Icons.Rounded.Link else Icons.Rounded.LinkOff,
-                    title = if (linked) "YouTube linked" else "Link YouTube account",
-                    subtitle = if (linked) "Recommendations use your YouTube Music taste" else "Get personalised recommendations",
+                    title = if (linked) "YouTube Music linked" else "Link YouTube account",
+                    subtitle = if (linked) "Home shelves and Quick Picks use your taste" else "Sign in for personalised recommendations",
                     onClick = if (linked) null else onLinkYouTube,
                     trailing = if (linked) {
                         { TextButton(onClick = { confirm = "unlink" }) { Text("Unlink", color = colors.accent) } }
@@ -431,11 +556,6 @@ fun SettingsContent(
                         { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.muted) }
                     }
                 )
-            }
-        }
-
-        item {
-            SettingsSection("Library & storage") {
                 SettingRow(
                     icon = Icons.Rounded.Storage,
                     title = "Offline downloads",
@@ -485,7 +605,10 @@ fun SettingsContent(
                     Icons.Rounded.Download, "Check on launch",
                     "Look for updates every time Opus opens",
                     settings.autoUpdateCheck
-                ) { v -> onUpdateSettings { it.copy(autoUpdateCheck = v) } }
+                ) { v ->
+                    onUpdateSettings { it.copy(autoUpdateCheck = v) }
+                    notifyChange(if (v) "Auto-update checks enabled" else "Auto-update checks disabled")
+                }
                 SettingRow(
                     icon = Icons.Rounded.Storage,
                     title = "Allow installing updates",

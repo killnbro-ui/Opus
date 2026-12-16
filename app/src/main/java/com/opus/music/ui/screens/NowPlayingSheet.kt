@@ -67,7 +67,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -111,7 +118,12 @@ fun NowPlayingSheet(
     var activeTab by remember { mutableIntStateOf(0) } // 0=Player, 1=Lyrics, 2=Up Next
     var shareLyricsLines by remember { mutableStateOf<List<String>?>(null) }
     var fullScreenLyrics by remember { mutableStateOf(false) }
-    BackHandler(enabled = fullScreenLyrics) { fullScreenLyrics = false }
+    BackHandler(enabled = fullScreenLyrics || activeTab != 0) {
+        if (fullScreenLyrics) fullScreenLyrics = false
+        else activeTab = 0
+    }
+    val npHaptic = LocalHapticFeedback.current
+    val npSwipeThresholdPx = with(LocalDensity.current) { 76.dp.toPx() }
 
     val liked = lib.liked.any { it.id == track.id }
     val downloaded = lib.downloads.any { it.id == track.id }
@@ -122,6 +134,35 @@ fun NowPlayingSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(activeTab, fullScreenLyrics) {
+                if (fullScreenLyrics || activeTab == 0) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var triggered = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) break
+                        if (change.isConsumed) {
+                            totalDx = 0f
+                            totalDy = 0f
+                            continue
+                        }
+                        val delta = change.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        if (!triggered && totalDx > npSwipeThresholdPx && totalDx > kotlin.math.abs(totalDy) * 1.3f) {
+                            triggered = true
+                            change.consume()
+                            activeTab = 0
+                            npHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            break
+                        }
+                    }
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -327,63 +368,56 @@ private fun Material3ExpressivePlayer(
 
             Spacer(Modifier.weight(0.7f))
 
-            // Title + Artist + circular (+) and (♡) buttons
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // Title aligned with circular (♡) and (···) buttons, Artist cleanly below
+            Column(modifier = Modifier.fillMaxWidth()) {
                 var moreMenuOpen by remember { mutableStateOf(false) }
-                Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = track.title,
                         color = Color.White,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
-                        modifier = Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            repeatDelayMillis = 1800,
-                            initialDelayMillis = 1200
-                        )
+                        modifier = Modifier
+                            .weight(1f)
+                            .basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                repeatDelayMillis = 1800,
+                                initialDelayMillis = 1200
+                            )
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = track.channel,
-                        color = mutedText,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(surfaceBtn)
-                        .clickable { player.store.toggleLike(track) }
-                ) {
-                    Icon(
-                        if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
-                        tint = if (liked) pillAccent else Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box {
+                    Spacer(Modifier.width(10.dp))
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(surfaceBtn)
-                            .clickable { moreMenuOpen = true }
+                            .clickable { player.store.toggleLike(track) }
                     ) {
-                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(21.dp))
+                        Icon(
+                            if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = "Favorite",
+                            tint = if (liked) pillAccent else Color.White.copy(alpha = 0.70f),
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
-                    DropdownMenu(
+                    Spacer(Modifier.width(8.dp))
+                    Box {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(surfaceBtn)
+                                .clickable { moreMenuOpen = true }
+                        ) {
+                            Icon(Icons.Rounded.MoreHoriz, contentDescription = "More options", tint = Color.White.copy(alpha = 0.70f), modifier = Modifier.size(19.dp))
+                        }
+                        DropdownMenu(
                         expanded = moreMenuOpen,
                         onDismissRequest = { moreMenuOpen = false }
                     ) {
@@ -413,7 +447,17 @@ private fun Material3ExpressivePlayer(
                             onClick = { moreMenuOpen = false; player.playRadio(track) }
                         )
                     }
+                    }
                 }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = track.channel,
+                    color = mutedText,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Spacer(Modifier.height(18.dp))
@@ -427,14 +471,14 @@ private fun Material3ExpressivePlayer(
                 activeColor = pillAccent,
                 inactiveColor = Color.White.copy(alpha = 0.22f),
                 onSeek = { player.seekTo((it * dur).toLong()) },
-                modifier = Modifier.fillMaxWidth().height(28.dp)
+                modifier = Modifier.fillMaxWidth().height(38.dp)
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(InnerTubeClient.formatDuration(ui.positionMs / 1000L).ifEmpty { "0:00" }, color = mutedText, fontSize = 12.sp)
                 Text(InnerTubeClient.formatDuration(ui.durationMs / 1000L).ifEmpty { "0:00" }, color = mutedText, fontSize = 12.sp)
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(20.dp))
 
             // Expressive Transport Controls: Circular Prev + Huge Pill Play/Pause + Circular Next
             Row(
@@ -486,7 +530,7 @@ private fun Material3ExpressivePlayer(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(20.dp))
 
             // Bottom Expressive Pill Toolbar
             Row(
@@ -558,8 +602,8 @@ private fun ExpressiveToolbarButton(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (active) activeTint else Color.White.copy(alpha = 0.82f),
-            modifier = Modifier.size(21.dp)
+            tint = if (active) activeTint else Color.White.copy(alpha = 0.62f),
+            modifier = Modifier.size(20.dp)
         )
     }
 }
@@ -847,62 +891,74 @@ private fun BlurLiquidGlassPlayer(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .padding(horizontal = 22.dp, vertical = 16.dp)
         ) {
-            // Title + Artist + inline (+), (☆/♡), (⋮)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // Title aligned with inline (☆), (↓), (···) buttons, Artist cleanly below
+            Column(modifier = Modifier.fillMaxWidth()) {
                 var blurMoreOpen by remember { mutableStateOf(false) }
-                Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = track.title,
                         color = Color.White,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
-                        modifier = Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            repeatDelayMillis = 1800,
-                            initialDelayMillis = 1200
-                        )
+                        modifier = Modifier
+                            .weight(1f)
+                            .basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                repeatDelayMillis = 1800,
+                                initialDelayMillis = 1200
+                            )
                     )
-                    Text(
-                        text = track.channel,
-                        color = Color.White.copy(alpha = 0.68f),
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                IconButton(onClick = { player.store.toggleLike(track) }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        if (liked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = "Favorite",
-                        tint = if (liked) Color(0xFFFFD166) else Color.White,
-                        modifier = Modifier.size(23.dp)
-                    )
-                }
-                IconButton(onClick = { player.downloadTrack(track) }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                        contentDescription = "Download",
-                        tint = if (downloaded) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                Box {
-                    IconButton(onClick = { blurMoreOpen = true }, modifier = Modifier.size(36.dp)) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { player.store.toggleLike(track) }
+                    ) {
                         Icon(
-                            Icons.Rounded.MoreHoriz,
-                            contentDescription = "More options",
-                            tint = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(22.dp)
+                            if (liked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = "Favorite",
+                            tint = if (liked) Color(0xFFFFD166) else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    DropdownMenu(
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { player.downloadTrack(track) }
+                    ) {
+                        Icon(
+                            if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            contentDescription = "Download",
+                            tint = if (downloaded) Color(0xFF34D399) else Color.White.copy(alpha = 0.68f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Box {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable { blurMoreOpen = true }
+                        ) {
+                            Icon(
+                                Icons.Rounded.MoreHoriz,
+                                contentDescription = "More options",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
                         expanded = blurMoreOpen,
                         onDismissRequest = { blurMoreOpen = false }
                     ) {
@@ -927,7 +983,17 @@ private fun BlurLiquidGlassPlayer(
                             onClick = { blurMoreOpen = false; player.playRadio(track) }
                         )
                     }
+                    }
                 }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = track.channel,
+                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -954,7 +1020,7 @@ private fun BlurLiquidGlassPlayer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(20.dp)
+                    .height(36.dp)
                     .pointerInput(dur) {
                         detectTapGestures { offset ->
                             val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -1016,7 +1082,7 @@ private fun BlurLiquidGlassPlayer(
                 )
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
 
             // Minimal Apple-style Transport Row
             Row(
@@ -1105,7 +1171,7 @@ private fun BlurLiquidGlassPlayer(
                 Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = Color.White.copy(alpha = 0.68f), modifier = Modifier.size(18.dp))
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(20.dp))
 
             // Bottom Frosted Glass Pill Dock
             Row(
@@ -1114,7 +1180,7 @@ private fun BlurLiquidGlassPlayer(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 IconButton(onClick = { onOpenTab(1) }) {
-                    Icon(Icons.Rounded.Lyrics, contentDescription = "Lyrics", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Lyrics, contentDescription = "Lyrics", tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(21.dp))
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1136,7 +1202,7 @@ private fun BlurLiquidGlassPlayer(
                         Icon(
                             Icons.Rounded.Shuffle,
                             contentDescription = "Shuffle",
-                            tint = if (ui.shuffle) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.88f),
+                            tint = if (ui.shuffle) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.62f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1145,7 +1211,7 @@ private fun BlurLiquidGlassPlayer(
                         Icon(
                             Icons.Rounded.Groups,
                             contentDescription = "Listen Together",
-                            tint = if (listenTogetherConnected) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.94f),
+                            tint = if (listenTogetherConnected) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.68f),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1154,7 +1220,7 @@ private fun BlurLiquidGlassPlayer(
                         Icon(
                             if (ui.repeatMode == 2) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                             contentDescription = "Repeat",
-                            tint = if (ui.repeatMode > 0) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.88f),
+                            tint = if (ui.repeatMode > 0) Color(0xFF72C6E0) else Color.White.copy(alpha = 0.62f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1269,29 +1335,29 @@ private fun ClassicNowPlayingView(
                         Icon(
                             Icons.Rounded.Bedtime,
                             contentDescription = "Sleep Timer",
-                            tint = if (ui.sleepTimerLabel.isNotBlank()) colors.accent else colors.text,
-                            modifier = Modifier.size(19.dp)
+                            tint = if (ui.sleepTimerLabel.isNotBlank()) colors.accent else colors.muted,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     IconButton(onClick = onCyclePlayerStyle, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Rounded.Style,
                             contentDescription = "Switch player UI",
-                            tint = colors.accent,
-                            modifier = Modifier.size(19.dp)
+                            tint = colors.muted,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     IconButton(onClick = onOpenListenTogether, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Rounded.Groups,
                             contentDescription = "Listen Together",
-                            tint = if (listenTogetherConnected) colors.accent else colors.text,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (listenTogetherConnected) colors.accent else colors.muted,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                     GlassTinyChip(
                         label = "Radio",
-                        active = true,
+                        active = false,
                         onClick = { player.playRadio(track) }
                     )
                 }
@@ -1339,8 +1405,8 @@ private fun ClassicNowPlayingView(
                                 Text(
                                     text = track.title,
                                     color = colors.text,
-                                    fontSize = 21.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
                                     modifier = Modifier.basicMarquee(
                                         iterations = Int.MAX_VALUE,
@@ -1517,7 +1583,7 @@ private fun ClassicNowPlayingView(
                 Text(InnerTubeClient.formatDuration(ui.durationMs / 1000L).ifEmpty { "0:00" }, color = colors.muted, fontSize = 11.sp)
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(14.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1525,7 +1591,7 @@ private fun ClassicNowPlayingView(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 IconButton(onClick = { player.toggleShuffle() }) {
-                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (ui.shuffle) colors.accent else colors.muted)
+                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (ui.shuffle) colors.accent else colors.muted.copy(alpha = 0.72f), modifier = Modifier.size(20.dp))
                 }
                 IconButton(onClick = { player.playPrev() }) {
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = colors.text, modifier = Modifier.size(34.dp))
@@ -1553,7 +1619,7 @@ private fun ClassicNowPlayingView(
                 }
                 IconButton(onClick = { player.cycleRepeat() }) {
                     val icon = if (ui.repeatMode == 2) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
-                    Icon(icon, contentDescription = "Repeat", tint = if (ui.repeatMode > 0) colors.accent else colors.muted)
+                    Icon(icon, contentDescription = "Repeat", tint = if (ui.repeatMode > 0) colors.accent else colors.muted.copy(alpha = 0.72f), modifier = Modifier.size(20.dp))
                 }
             }
 

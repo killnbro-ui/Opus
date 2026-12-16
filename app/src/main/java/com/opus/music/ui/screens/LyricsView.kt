@@ -2,17 +2,16 @@ package com.opus.music.ui.screens
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,20 +30,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.Backdrop
 import com.opus.music.model.LyricLine
+import com.opus.music.ui.components.simpmusicLiquidGlass
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.liquidGlass
-import com.kyant.backdrop.Backdrop
-import com.opus.music.ui.components.simpmusicLiquidGlass
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
+import kotlinx.coroutines.delay
 
 @Composable
 fun LyricsView(
@@ -62,6 +65,7 @@ fun LyricsView(
 ) {
     val colors = LocalOpusColors.current
     val listState = rememberLazyListState()
+    val glideEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
     var selectMode by remember(lines) { mutableStateOf(false) }
     var selectedIndices by remember(lines) { mutableStateOf(setOf<Int>()) }
     // Per-track live sync offset (ms): lets users nudge intro differences (-0.5s / +0.5s)
@@ -92,10 +96,28 @@ fun LyricsView(
         }
     }
 
-    LaunchedEffect(activeIndex, selectMode) {
-        if (!selectMode && !userScrolling && activeIndex >= 0 && activeIndex < lines.size) {
+    // Smooth gliding scroll that eases the active line into the upper-third focal zone
+    LaunchedEffect(activeIndex, selectMode, userScrolling) {
+        if (!selectMode && !userScrolling && activeIndex in lines.indices) {
             try {
-                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+                val layoutInfo = listState.layoutInfo
+                val viewportHeight = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+                val targetOffset = (viewportHeight * if (fullScreen) 0.28f else 0.24f).toInt()
+                val visibleItem = layoutInfo.visibleItemsInfo.find { it.index == activeIndex }
+                if (visibleItem != null && viewportHeight > 0) {
+                    val delta = (visibleItem.offset - targetOffset).toFloat()
+                    if (kotlin.math.abs(delta) > 2f) {
+                        listState.animateScrollBy(
+                            value = delta,
+                            animationSpec = tween(durationMillis = 680, easing = glideEasing)
+                        )
+                    }
+                } else {
+                    listState.animateScrollToItem(
+                        index = activeIndex,
+                        scrollOffset = -targetOffset
+                    )
+                }
             } catch (_: Exception) {}
         }
     }
@@ -227,13 +249,26 @@ fun LyricsView(
                     }
                 }
 
+                // Constant typography metrics prevent layout reflow jumps when active lines change
+                val baseFontSize = if (fullScreen) 26.sp else 19.sp
+                val baseLineHeight = if (fullScreen) 35.sp else 26.sp
+                val activeTextColor = if (fullScreen) Color.White else colors.text
+
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(vertical = if (fullScreen) 36.dp else 24.dp, horizontal = 8.dp),
+                    contentPadding = PaddingValues(
+                        top = if (fullScreen) 64.dp else 32.dp,
+                        bottom = if (fullScreen) 180.dp else 96.dp,
+                        start = 8.dp,
+                        end = 8.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(if (fullScreen) 20.dp else 14.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
-                    itemsIndexed(lines) { index, line ->
+                    itemsIndexed(
+                        items = lines,
+                        key = { index, line -> "${index}_${line.timeMs}" }
+                    ) { index, line ->
                         val isActive = index == activeIndex
                         val isSelected = selectedIndices.contains(index)
                         val isPast = activeIndex >= 0 && index < activeIndex
@@ -242,7 +277,7 @@ fun LyricsView(
                         val targetColor = when {
                             selectMode && isSelected -> colors.text
                             selectMode -> colors.muted.copy(alpha = 0.58f)
-                            isActive -> colors.text
+                            isActive -> activeTextColor
                             userScrolling -> colors.text.copy(alpha = 0.78f)
                             isPast -> colors.muted.copy(alpha = 0.42f)
                             distance == 1 -> colors.muted.copy(alpha = 0.70f)
@@ -255,19 +290,42 @@ fun LyricsView(
                             distance == 2 -> 3.0.dp
                             else -> 4.2.dp
                         }
-                        val color by animateColorAsState(targetColor, tween(340), label = "lyricColor")
-                        val blurRadius by animateDpAsState(targetBlur, tween(360), label = "lyricBlur")
+                        val color by animateColorAsState(
+                            targetValue = targetColor,
+                            animationSpec = tween(durationMillis = 520, easing = glideEasing),
+                            label = "lyricColor"
+                        )
+                        val blurRadius by animateDpAsState(
+                            targetValue = targetBlur,
+                            animationSpec = tween(durationMillis = 520, easing = glideEasing),
+                            label = "lyricBlur"
+                        )
                         val scale by animateFloatAsState(
-                            targetValue = if (!selectMode && isActive) 1.05f else 0.98f,
-                            animationSpec = tween(340),
+                            targetValue = if (!selectMode && isActive) 1.05f else 0.93f,
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 175f),
                             label = "lyricScale"
+                        )
+                        val liftDp by animateDpAsState(
+                            targetValue = if (!selectMode && isActive) (-2).dp else 0.dp,
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 175f),
+                            label = "lyricLift"
+                        )
+                        val glowAlpha by animateFloatAsState(
+                            targetValue = if (fullScreen && !selectMode && isActive) 0.42f else 0f,
+                            animationSpec = tween(durationMillis = 560, easing = glideEasing),
+                            label = "lyricGlow"
+                        )
+                        val shadowAlpha by animateFloatAsState(
+                            targetValue = if (fullScreen && !selectMode && isActive) 0.34f else 0f,
+                            animationSpec = tween(durationMillis = 560, easing = glideEasing),
+                            label = "lyricShadow"
                         )
                         val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.2.dp) {
                             Modifier.blur(blurRadius, BlurredEdgeTreatment.Unbounded)
                         } else {
                             Modifier
                         }
-                        val showGlassLens = fullScreen && !selectMode && isActive
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -294,72 +352,55 @@ fun LyricsView(
                                     }
                                 }
                                 .padding(
-                                    horizontal = if (fullScreen) 12.dp else 10.dp,
-                                    vertical = if (showGlassLens) 10.dp else 6.dp
+                                    start = if (fullScreen) 12.dp else 10.dp,
+                                    end = if (fullScreen) 22.dp else 14.dp,
+                                    top = 8.dp,
+                                    bottom = 8.dp
                                 )
                         ) {
-                            val activeSize = if (fullScreen) 30.sp else 22.sp
-                            val inactiveSize = if (fullScreen) 23.sp else 18.sp
-                            val activeLH = if (fullScreen) 39.sp else 29.sp
-                            val inactiveLH = if (fullScreen) 31.sp else 25.sp
-                            val curFontSize = if (!selectMode && isActive) activeSize else inactiveSize
-                            val curLineHeight = if (!selectMode && isActive) activeLH else inactiveLH
-                            val curWeight = if (isActive || isSelected) FontWeight.Bold else FontWeight.Medium
-
-                            if (showGlassLens) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .graphicsLayer {
-                                            transformOrigin = TransformOrigin(0f, 0.5f)
-                                            scaleX = 1.02f
-                                            scaleY = 1.02f
-                                        }
-                                ) {
-                                    // Unbounded Gaussian haze bloom following the exact word silhouette (zero rectangular edges)
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Text(
-                                            text = line.text,
-                                            color = Color.White.copy(alpha = 0.42f),
-                                            fontSize = curFontSize,
-                                            fontWeight = curWeight,
-                                            lineHeight = curLineHeight,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .blur(14.dp, BlurredEdgeTreatment.Unbounded)
-                                        )
+                            // Unified GPU-scaled Box with smooth glow crossfade (no composable swap or reflow)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .graphicsLayer {
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        scaleX = scale
+                                        scaleY = scale
+                                        translationY = liftDp.toPx()
                                     }
+                            ) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && glowAlpha > 0.01f) {
                                     Text(
                                         text = line.text,
-                                        color = Color.White,
-                                        fontSize = curFontSize,
-                                        fontWeight = curWeight,
-                                        lineHeight = curLineHeight,
-                                        style = TextStyle(
-                                            shadow = Shadow(
-                                                color = Color.White.copy(alpha = 0.32f),
-                                                offset = Offset(0f, 0f),
-                                                blurRadius = 24f
-                                            )
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        color = activeTextColor.copy(alpha = glowAlpha),
+                                        fontSize = baseFontSize,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = baseLineHeight,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .blur(14.dp, BlurredEdgeTreatment.Unbounded)
                                     )
                                 }
-                            } else {
                                 Text(
                                     text = line.text,
                                     color = color,
-                                    fontSize = curFontSize,
-                                    fontWeight = curWeight,
-                                    lineHeight = curLineHeight,
+                                    fontSize = baseFontSize,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = baseLineHeight,
+                                    style = if (shadowAlpha > 0.01f) {
+                                        TextStyle(
+                                            shadow = Shadow(
+                                                color = activeTextColor.copy(alpha = shadowAlpha),
+                                                offset = Offset(0f, 0f),
+                                                blurRadius = 24f
+                                            )
+                                        )
+                                    } else {
+                                        TextStyle.Default
+                                    },
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .then(blurModifier)
-                                        .graphicsLayer {
-                                            transformOrigin = TransformOrigin(0f, 0.5f)
-                                            scaleX = scale
-                                            scaleY = scale
-                                        }
                                 )
                             }
                             if (selectMode && isSelected) {

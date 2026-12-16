@@ -1,24 +1,20 @@
-## Opus Android v1.1
+## Opus Android v1.2
 
-A refined Now Playing, Full-Screen Lyrics, and offline audio update — adding immersive full-screen lyrics with seamless glow, scrolling song titles, decluttered action menus, local audio import, and clean stock audio output.
+A major polish, playback, lyrics, navigation, and brand refresh update — preserving Opus's Liquid Glass identity while making every transition, theme, and crossfade feel native and effortless.
 
-### Added
-- **Full-Screen Lyrics Mode**: Tap the **Fullscreen** icon inside the Lyrics tab to expand synced focus-blur lyrics edge-to-edge over a blurred album-art backdrop with larger typography (`30.sp` active / `23.sp` inactive), a seamless unbounded luminous haze glow on the active line, and Liquid Glass header + transport controls (press Back or tap Exit to return).
-- **Scrolling Marquee Song Titles**: Long song titles now smoothly scroll horizontally across **Blur Glass**, **M3 Expressive**, **Classic**, and **Full-Screen Lyrics** whenever they exceed the available width.
-- **Import Local Audio Files**: Import MP3, M4A, FLAC, Opus, OGG, or WAV files from device storage directly from **Library → Offline** or the **Downloaded** bucket with automatic ID3 title, artist, duration, and embedded cover art extraction.
-- **Share YouTube Music Links**: Share any song's `https://music.youtube.com/watch?v=...` link via Android's native share sheet from **Now Playing** or any track's `⋮` menu.
+### Highlights
+- **Spotify-Style Dual-Deck Crossfade**: Rebuilt from the ground up as a true dual-deck ping-pong engine. The currently playing track is never paused, sought, or cloned mid-song; the next track pre-buffers silently from `0:00`, hands off `MediaSession` atomically, and blends on a 60fps smoothstep equal-power curve (`cos`/`sin`).
+- **Gliding Synced Lyrics**: Smooth eased focal-zone scrolling (`CubicBezierEasing`), GPU-driven active line scaling and lift with zero layout reflow jumps, and continuous glow, color, and blur crossfades across both full-screen and embedded lyrics.
+- **New Opus Brand Icon**: Replaced launcher, adaptive (`mipmap-anydpi-v26`), Android 13+ monochrome themed, legacy (`mdpi`–`xxxhdpi`), and theme-adaptive in-app header logos with the new intertwined **O** mark.
+- **Fluid Navigation & Gestures**: Horizontal drag-to-glide Liquid Glass tab pill with haptics, directional page transitions, left-to-right swipe-back navigation with bounded tab history, and swipe-back from Lyrics/Up Next to the Player.
 
-### Changed
-- **Decluttered Now Playing Action Bars**: Reduced crowded icons next to the song title in **Blur Glass** (**Like**, **Download**, **`•••` More**) and **M3 Expressive** (**Like**, **`•••` More**), bundling **Add to playlist**, **Share link**, **Switch player UI**, and **Start radio** into a clean popup menu so song titles have room to breathe.
-- **Removed Built-in Software Equalizer & Volume Normalization**: Restored stock untouched Media3/ExoPlayer audio output to eliminate sound distortion while keeping the native **Device System Equalizer** launcher under **Settings → Playback & Audio**.
+### UI & Theme Refinements
+- **Now Playing**: Dead-center title-to-action-icon alignment across Adaptive and Glass Blur styles, improved artwork/title/control hierarchy, toned-down secondary controls, larger `36dp`/`38dp` seekbar hit targets, and consistent spacing across all three player styles.
+- **Library**: Seamless full-bleed blurred album-art backdrops with `BlendMode.DstIn` hero dissolve and luminance-reactive text on opened playlists/collections, playlist sorting (Recent / A–Z / Most songs), clearer offline download badges, richer empty states, and more discoverable multi-select actions.
+- **Settings**: Grouped related options into clean sections, added inline explanations for Crossfade and Liquid Glass, per-customization Reset controls, and haptic + toast feedback on changes.
+- **Light & Baby Pink Contrast Fix**: Adaptive accent contrast (`ensureReadableAccent`) so bright/white custom accents remain crisp and legible on Light and Baby Pink themes.
 
-### Bug Fixes
-- **GitHub Updater `releases.atom` Fallback**: Fixed "Couldn't reach GitHub" on mobile carrier CGNAT IPs (`api.github.com` 60 req/hr rate limit) by falling back to `releases.atom` and showing exact HTTP/network diagnostics.
-- **Fixed Share Pill Wrapping on Narrow Screens**: Tightened `GlassPillButton` padding and added single-line + horizontal scroll protection so the Classic Now Playing action pills never squash or wrap vertically on narrower phones.
-- **Fixed Now Playing Touch-Through Bug**: Blocked unconsumed taps on `NowPlayingSheet` so tapping around the seekbar or bitrate label never leaks through to Settings or Library rows underneath.
-- **Fixed Random "Playback Hiccup" Error Toasts**: Suppressed noisy first-attempt transient I/O error alerts during automatic client-switching and network recovery.
-- **Fixed Local Track Artwork & Cleanup**: Prevented locally imported tracks from requesting invalid YouTube thumbnail URLs and automatically clean up extracted cover art on delete.
-
-### Technical
-- `versionCode = 13`, `versionName = "1.1"`
-- Android build stack: `minSdk 23` (Android 6.0+), `targetSdk 35`, `compileSdk 36`, Kotlin `2.3.10`, AGP `8.9.1`, Gradle `8.11.1`.
+### Reliability, Persistence & Security
+- **Duration Fallback & Queue Sync**: Crossfade falls back to MediaItem metadata, cached stream metadata, and the track registry when ExoPlayer reports unknown duration, and syncs newly queued/radio tracks across deck handoffs.
+- **Atomic Saves & State Restore**: `LibraryStore` now writes atomically with `AtomicFile` + `fd.sync()`, and navigation/library state survives process death via `rememberSaveable`.
+- **Hardened Networking & Release Signing**: Cleartext traffic disabled (`usesCleartextTraffic="false"`), HTTPS/WSS-only Listen Together with host lock, strict HTTPS Spotify redirect validation (6-hop cap), HTTPS GitHub/CDN redirect verification in `AppUpdater`, `BuildConfig`-backed version reporting, and persistent release keystore enforcement in CI.
