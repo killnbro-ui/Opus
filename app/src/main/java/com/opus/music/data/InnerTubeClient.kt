@@ -1,7 +1,11 @@
 package com.opus.music.data
 
+import com.opus.music.model.BrowseItem
+import com.opus.music.model.HomeShelf
+import com.opus.music.model.HomeShelfItem
 import com.opus.music.model.StreamInfo
 import com.opus.music.model.Track
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -14,36 +18,85 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
-import kotlin.random.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 class InnerTubeClient {
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val streamCache = ConcurrentHashMap<String, StreamInfo>()
+    private val clientCooldownUntil = ConcurrentHashMap<String, Long>()
+    private val inFlightLock = Any()
+    private val inFlightExtracts = HashMap<String, CompletableDeferred<StreamInfo?>>()
     @Volatile var lastExtractError: String = ""
+
+    // Cached brand-channel / authuser headers for signed-in sessions
+    private val authLock = Any()
+    @Volatile private var lastAuthCookies: String = ""
+    @Volatile private var cachedAuthUser: String = "0"
+    @Volatile private var cachedPageId: String = ""
 
     /** Returns the already-resolved stream for a track (if cached) without hitting the network. */
     fun peekStream(videoId: String): StreamInfo? = streamCache[videoId]
 
     /**
      * Drops a cached stream URL so the next extractAudio() fetches a fresh one (used after playback errors).
-     * Also discards the cached visitorData: a googlevideo 403 usually means that visitor id is rate-limited,
-     * and the normal visitorData rotation only runs when extraction itself fails, not when playback does.
+     * Also puts the failed client on a short cooldown and discards cached visitorData so retries immediately
+     * switch to a healthy InnerTube client with a fresh session.
      */
-    fun invalidate(videoId: String) {
-        streamCache.remove(videoId)
-        cachedVisitorData = ""
+    fun invalidate(videoId: String, failedClientTag: String = "") {
+        val prev = streamCache.remove(videoId)
+        val tagToCool = failedClientTag.ifBlank { prev?.clientTag ?: "" }
+        if (tagToCool.isNotBlank()) {
+            markClientFailed(tagToCool)
+        }
+        if (tagToCool.isBlank()) {
+            cachedVisitorData = ""
+        }
+    }
+
+    fun markClientFailed(tag: String) {
+        if (tag.isNotBlank()) {
+            clientCooldownUntil[tag] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+        }
+    }
+
+    /** Called by ExoPlayer only once googlevideo actually buffers and reaches STATE_READY. */
+    fun markClientHealthy(tag: String) {
+        if (tag.isNotBlank()) {
+            clientCooldownUntil.remove(tag)
+        }
+    }
+
+    private fun isClientHealthy(tag: String): Boolean {
+        val until = clientCooldownUntil[tag] ?: return true
+        return System.currentTimeMillis() >= until
+    }
+
+    private fun isStreamFresh(stream: StreamInfo): Boolean {
+        val now = System.currentTimeMillis()
+        if (stream.expireAtMs > 0L) {
+            return now < stream.expireAtMs - EXPIRE_SAFETY_MARGIN_MS
+        }
+        return now - stream.fetchedAtMs < STREAM_CACHE_TTL_MS
     }
 
     companion object {
-        /** googlevideo URLs stay valid for hours; 40 min keeps seeks/replays instant while staying safely fresh. */
+        /** Fallback TTL if googlevideo URL has no &expire= parameter. */
         private const val STREAM_CACHE_TTL_MS = 40 * 60 * 1000L
+        /** Refresh cached URLs 10 minutes before googlevideo's real expiry timestamp. */
+        private const val EXPIRE_SAFETY_MARGIN_MS = 10 * 60 * 1000L
+        /** Temporarily deprioritize a client that returned 403 / LOGIN_REQUIRED / playback failure. */
+        private const val CLIENT_COOLDOWN_MS = 15 * 60 * 1000L
+
+        private val EXPIRE_REGEX = Regex("[?&]expire=(\\d+)")
+        private const val CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
         private val DISCOVERY_QUERIES = listOf(
             "top hits official audio", "trending pop songs official audio", "chill indie hits official audio",
@@ -68,13 +121,11 @@ class InnerTubeClient {
                 return if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/sddefault.jpg" else ""
             }
             var u = url
-            // YouTube Music album art (lh3.googleusercontent.com / yt3.ggpht.com): force 1080x1080 crisp square
             if (u.contains("googleusercontent.com") || u.contains("ggpht.com")) {
                 u = u.replace(Regex("=w\\d+-h\\d+[^&?]*"), "=w1080-h1080-l95-rj")
                 u = u.replace(Regex("=s\\d+[^&?]*"), "=w1080-h1080-l95-rj")
                 return u
             }
-            // Standard YouTube thumbnails: upgrade low-res default/mqdefault/hqdefault to sddefault
             if (u.contains("i.ytimg.com/vi/")) {
                 u = u.replace("/default.jpg", "/sddefault.jpg")
                     .replace("/mqdefault.jpg", "/sddefault.jpg")
@@ -91,17 +142,166 @@ class InnerTubeClient {
             return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
         }
 
-        private fun qualityScore(mime: String, kbps: Double): Double {
+        private fun parseExpireMs(url: String): Long {
+            val sec = EXPIRE_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: return 0L
+            return sec * 1000L
+        }
+
+        private fun generateCpn(): String {
+            val sb = StringBuilder(16)
+            for (i in 0 until 16) {
+                sb.append(CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)])
+            }
+            return sb.toString()
+        }
+
+        /**
+         * Scores adaptive audio formats with SimpMusic-style quality + original-track awareness:
+         *  - Strongly prefers original/default audio tracks over AI-dubbed foreign language tracks.
+         *  - Prefers Opus (itag 774 / 251) and Premium 256kbps AAC (itag 141) over lower-bitrate streams.
+         */
+        private fun qualityScore(fmt: JSONObject, mime: String, kbps: Double): Double {
             val m = mime.lowercase()
+            val itag = fmt.optInt("itag", 0)
             val mult = when {
                 m.contains("flac") -> 2.0
+                itag == 774 -> 1.40 // High-bitrate Opus (256 kbps)
+                itag == 141 -> 1.35 // YouTube Music Premium 256 kbps AAC
                 m.contains("opus") -> 1.25
                 m.contains("mp4a") || m.contains("aac") -> 1.0
                 else -> 0.85
             }
-            return kbps * mult
+            var score = kbps * mult
+
+            // Multi-audio track check: avoid AI-dubbed tracks when an original/default track exists
+            val audioTrack = fmt.optJSONObject("audioTrack")
+            if (audioTrack != null) {
+                val isDefault = audioTrack.optBoolean("audioIsDefault", false)
+                val displayName = audioTrack.optString("displayName", "").lowercase()
+                val isOriginal = displayName.contains("original")
+                val isDubbed = displayName.contains("dubbed") || displayName.contains("auto-dubbed")
+                if (isOriginal) score += 600.0
+                else if (isDefault && !isDubbed) score += 500.0
+                else if (isDubbed) score -= 400.0
+            } else {
+                // Single-track audio (no multi-audio dubs)
+                score += 500.0
+            }
+            return score
         }
     }
+
+    private data class ClientSpec(
+        val tag: String,
+        val clientIdHeader: String,
+        val clientVerHeader: String,
+        val userAgent: String,
+        val sendCookies: Boolean,
+        val thirdPartyEmbed: Boolean = false,
+        val buildClientObj: (visitorData: String) -> JSONObject
+    )
+
+    private fun allClients(): List<ClientSpec> = listOf(
+        ClientSpec(
+            tag = "TV",
+            clientIdHeader = "7",
+            clientVerHeader = "7.20250401.16.00",
+            userAgent = TV_UA,
+            sendCookies = true
+        ) { vd ->
+            JSONObject().apply {
+                put("clientName", "TVHTML5")
+                put("clientVersion", "7.20250401.16.00")
+                put("hl", "en")
+                if (vd.isNotBlank()) put("visitorData", vd)
+            }
+        },
+        ClientSpec(
+            tag = "VIS",
+            clientIdHeader = "101",
+            clientVerHeader = "1.02",
+            userAgent = VISIONOS_UA,
+            sendCookies = false
+        ) { vd ->
+            JSONObject().apply {
+                put("clientName", "VISIONOS")
+                put("clientVersion", "1.02")
+                put("deviceMake", "Apple")
+                put("deviceModel", "RealityDevice14,1")
+                put("osName", "visionOS")
+                put("osVersion", "2.2")
+                put("hl", "en")
+                if (vd.isNotBlank()) put("visitorData", vd)
+            }
+        },
+        ClientSpec(
+            tag = "IOS",
+            clientIdHeader = "5",
+            clientVerHeader = "20.10.4",
+            userAgent = IOS_UA,
+            sendCookies = false
+        ) { vd ->
+            JSONObject().apply {
+                put("clientName", "IOS")
+                put("clientVersion", "20.10.4")
+                put("deviceMake", "Apple")
+                put("deviceModel", "iPhone16,2")
+                put("osName", "iPhone")
+                put("osVersion", "18.3.2.22D82")
+                put("hl", "en")
+                if (vd.isNotBlank()) put("visitorData", vd)
+            }
+        },
+        ClientSpec(
+            tag = "VR",
+            clientIdHeader = "28",
+            clientVerHeader = "1.65.10",
+            userAgent = VR_UA,
+            sendCookies = false
+        ) { vd ->
+            JSONObject().apply {
+                put("clientName", "ANDROID_VR")
+                put("clientVersion", "1.65.10")
+                put("deviceMake", "Oculus")
+                put("deviceModel", "Quest 3")
+                put("osName", "Android")
+                put("osVersion", "12L")
+                put("androidSdkVersion", 32)
+                put("hl", "en")
+                if (vd.isNotBlank()) put("visitorData", vd)
+            }
+        },
+        ClientSpec(
+            tag = "TV_EMB",
+            clientIdHeader = "85",
+            clientVerHeader = "2.0",
+            userAgent = TV_UA,
+            sendCookies = true,
+            thirdPartyEmbed = true
+        ) { vd ->
+            JSONObject().apply {
+                put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
+                put("clientVersion", "2.0")
+                put("hl", "en")
+                if (vd.isNotBlank()) put("visitorData", vd)
+            }
+        },
+        ClientSpec(
+            tag = "WEB_EMB",
+            clientIdHeader = "56",
+            clientVerHeader = "1.20250401.01.00",
+            userAgent = WEB_UA,
+            sendCookies = false,
+            thirdPartyEmbed = true
+        ) { vd ->
+            JSONObject().apply {
+                put("clientName", "WEB_EMBEDDED_PLAYER")
+                put("clientVersion", "1.20250401.01.00")
+                put("hl", "en")
+                if (vd.isNotBlank()) put("visitorData", vd)
+            }
+        }
+    )
 
     @Volatile
     private var cachedVisitorData: String = ""
@@ -133,219 +333,223 @@ class InnerTubeClient {
         }
     }
 
-    /** Multi-client InnerTube audio extractor: VISIONOS -> IOS 20.10.4 -> TVHTML5 -> ANDROID_VR. */
+    /**
+     * Lazily detects the active YouTube Music channel's authuser / brand pageId from account_menu
+     * so signed-in brand-channel users load their real library & authenticated streams.
+     */
+    private fun ensureAccountHeaders(cookies: String) {
+        if (cookies.isBlank()) return
+        if (cookies == lastAuthCookies) return
+        synchronized(authLock) {
+            if (cookies == lastAuthCookies) return
+            lastAuthCookies = cookies
+            cachedAuthUser = "0"
+            cachedPageId = ""
+            try {
+                val payload = JSONObject().put("context", musicContext())
+                val rb = Request.Builder()
+                    .url("https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false")
+                    .header("User-Agent", WEB_UA)
+                    .header("Origin", "https://music.youtube.com")
+                    .header("X-YouTube-Client-Name", "67")
+                    .header("X-YouTube-Client-Version", "1.20250101.01.00")
+                    .header("Cookie", cookies)
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                buildSapisidHash(cookies, "https://music.youtube.com")?.let { rb.header("Authorization", it) }
+                http.newCall(rb.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val text = resp.body?.string() ?: ""
+                        // Look for delegatedSessionId (brand account pageId) and authuser index if present
+                        val pageMatch = Regex("\"delegatedSessionId\"\\s*:\\s*\"([^\"]+)\"").find(text)
+                        if (pageMatch != null) {
+                            cachedPageId = pageMatch.groupValues[1]
+                        }
+                        val authMatch = Regex("authuser=(\\d+)").find(text)
+                        if (authMatch != null) {
+                            cachedAuthUser = authMatch.groupValues[1]
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun attachAuthHeaders(rb: Request.Builder, cookies: String, origin: String) {
+        if (cookies.isBlank()) return
+        ensureAccountHeaders(cookies)
+        rb.header("Cookie", cookies)
+        rb.header("Origin", origin)
+        rb.header("X-Goog-Authuser", cachedAuthUser)
+        if (cachedPageId.isNotBlank()) {
+            rb.header("X-Goog-Pageid", cachedPageId)
+        }
+        buildSapisidHash(cookies, origin)?.let {
+            rb.header("Authorization", it)
+        }
+    }
+
+    /**
+     * SimpMusic-grade multi-client InnerTube audio extractor:
+     *  - Signed-in: prioritizes authenticated TVHTML5 (unlocks 256kbps Premium & avoids bot checks) -> VIS -> IOS -> VR -> TV_EMB -> WEB_EMB.
+     *  - Anonymous: VIS -> IOS -> VR -> TV_EMB -> WEB_EMB -> TV.
+     *  - Deprioritizes recently failed clients (3-min cooldown) and rotates visitorData on total failure.
+     */
     suspend fun extractAudio(
         videoId: String,
         cookies: String = "",
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludeClientTag: String = ""
     ): StreamInfo? = withContext(Dispatchers.IO) {
         if (!forceRefresh) {
             streamCache[videoId]?.let { cached ->
-                if (System.currentTimeMillis() - cached.fetchedAtMs < STREAM_CACHE_TTL_MS) {
+                if (isStreamFresh(cached)) {
                     return@withContext cached
                 }
             }
         }
-        coroutineScope {
-            val sbDeferred = async {
-                withTimeoutOrNull(380L) { fetchSponsorBlock(videoId) } ?: emptyList()
-            }
-            if (forceRefresh) {
-                streamCache.remove(videoId)
-            }
-            val vd = getVisitorData(forceNew = forceRefresh)
-            val errors = mutableListOf<String>()
 
-            // 1. VISIONOS (fast, full-length direct URLs, no PO token)
-            tryClient(
-                tag = "VIS",
-                videoId = videoId,
-                clientObj = JSONObject().apply {
-                    put("clientName", "VISIONOS")
-                    put("clientVersion", "1.02")
-                    put("deviceMake", "Apple")
-                    put("deviceModel", "RealityDevice14,1")
-                    put("osName", "visionOS")
-                    put("osVersion", "2.2")
-                    put("hl", "en")
-                    if (vd.isNotBlank()) put("visitorData", vd)
-                },
-                clientIdHeader = "101",
-                clientVerHeader = "1.02",
-                userAgent = VISIONOS_UA,
-                cookies = "",
-                visitorData = vd,
-                sb = sbDeferred,
-                errors = errors
-            )?.let { streamCache[videoId] = it; return@coroutineScope it }
-
-            // 2. IOS 20.10.4 (no params — returns direct audio formats)
-            tryClient(
-                tag = "IOS",
-                videoId = videoId,
-                clientObj = JSONObject().apply {
-                    put("clientName", "IOS")
-                    put("clientVersion", "20.10.4")
-                    put("deviceMake", "Apple")
-                    put("deviceModel", "iPhone16,2")
-                    put("osName", "iPhone")
-                    put("osVersion", "18.3.2.22D82")
-                    put("hl", "en")
-                    if (vd.isNotBlank()) put("visitorData", vd)
-                },
-                clientIdHeader = "5",
-                clientVerHeader = "20.10.4",
-                userAgent = IOS_UA,
-                cookies = "",
-                visitorData = vd,
-                sb = sbDeferred,
-                errors = errors
-            )?.let { streamCache[videoId] = it; return@coroutineScope it }
-
-            // 3. TVHTML5 (supports authenticated cookies if user linked YouTube)
-            tryClient(
-                tag = "TV",
-                videoId = videoId,
-                clientObj = JSONObject().apply {
-                    put("clientName", "TVHTML5")
-                    put("clientVersion", "7.20250401.16.00")
-                    put("hl", "en")
-                    if (vd.isNotBlank()) put("visitorData", vd)
-                },
-                clientIdHeader = "7",
-                clientVerHeader = "7.20250401.16.00",
-                userAgent = TV_UA,
-                cookies = cookies,
-                visitorData = vd,
-                sb = sbDeferred,
-                errors = errors
-            )?.let { streamCache[videoId] = it; return@coroutineScope it }
-
-            // 4. ANDROID_VR 1.65.10 with visitorData
-            tryClient(
-                tag = "VR",
-                videoId = videoId,
-                clientObj = JSONObject().apply {
-                    put("clientName", "ANDROID_VR")
-                    put("clientVersion", "1.65.10")
-                    put("deviceMake", "Oculus")
-                    put("deviceModel", "Quest 3")
-                    put("osName", "Android")
-                    put("osVersion", "12L")
-                    put("androidSdkVersion", 32)
-                    put("hl", "en")
-                    if (vd.isNotBlank()) put("visitorData", vd)
-                },
-                clientIdHeader = "28",
-                clientVerHeader = "1.65.10",
-                userAgent = VR_UA,
-                cookies = "",
-                visitorData = vd,
-                sb = sbDeferred,
-                errors = errors
-            )?.let { streamCache[videoId] = it; return@coroutineScope it }
-
-            // If all clients failed using a stale visitorData, rotate visitorData once and retry VISIONOS + IOS
-            if (!forceRefresh) {
-                val freshVd = getVisitorData(forceNew = true)
-                if (freshVd.isNotBlank() && freshVd != vd) {
-                    tryClient(
-                        tag = "VIS2",
-                        videoId = videoId,
-                        clientObj = JSONObject().apply {
-                            put("clientName", "VISIONOS")
-                            put("clientVersion", "1.02")
-                            put("deviceMake", "Apple")
-                            put("deviceModel", "RealityDevice14,1")
-                            put("osName", "visionOS")
-                            put("osVersion", "2.2")
-                            put("hl", "en")
-                            put("visitorData", freshVd)
-                        },
-                        clientIdHeader = "101",
-                        clientVerHeader = "1.02",
-                        userAgent = VISIONOS_UA,
-                        cookies = "",
-                        visitorData = freshVd,
-                        sb = sbDeferred,
-                        errors = errors
-                    )?.let { streamCache[videoId] = it; return@coroutineScope it }
-
-                    tryClient(
-                        tag = "IOS2",
-                        videoId = videoId,
-                        clientObj = JSONObject().apply {
-                            put("clientName", "IOS")
-                            put("clientVersion", "20.10.4")
-                            put("deviceMake", "Apple")
-                            put("deviceModel", "iPhone16,2")
-                            put("osName", "iPhone")
-                            put("osVersion", "18.3.2.22D82")
-                            put("hl", "en")
-                            put("visitorData", freshVd)
-                        },
-                        clientIdHeader = "5",
-                        clientVerHeader = "20.10.4",
-                        userAgent = IOS_UA,
-                        cookies = "",
-                        visitorData = freshVd,
-                        sb = sbDeferred,
-                        errors = errors
-                    )?.let { streamCache[videoId] = it; return@coroutineScope it }
+        // Deduplicate concurrent prefetchNext + ExoPlayer ResolvingDataSource calls for the same track
+        val canDedup = !forceRefresh && excludeClientTag.isBlank()
+        var ownerDeferred: CompletableDeferred<StreamInfo?>? = null
+        if (canDedup) {
+            val existing = synchronized(inFlightLock) {
+                val active = inFlightExtracts[videoId]
+                if (active != null) {
+                    active
+                } else {
+                    val created = CompletableDeferred<StreamInfo?>()
+                    inFlightExtracts[videoId] = created
+                    ownerDeferred = created
+                    null
                 }
             }
+            if (existing != null) {
+                return@withContext existing.await()
+            }
+        }
 
-            lastExtractError = errors.joinToString(" | ")
-            null
+        var finalResult: StreamInfo? = null
+        try {
+            finalResult = coroutineScope {
+                val sbDeferred = async {
+                    withTimeoutOrNull(380L) { fetchSponsorBlock(videoId) } ?: emptyList()
+                }
+                if (forceRefresh) {
+                    streamCache.remove(videoId)
+                }
+                val vd = getVisitorData(forceNew = forceRefresh)
+                val errors = mutableListOf<String>()
+
+                // Late-2026 priority: VISIONOS & TVHTML5 bypass PO-token 403 cutoffs; ANDROID_VR/IOS are last resort
+                val baseOrder = if (cookies.isNotBlank()) {
+                    listOf("TV", "VIS", "TV_EMB", "WEB_EMB", "IOS", "VR")
+                } else {
+                    listOf("VIS", "TV_EMB", "TV", "WEB_EMB", "IOS", "VR")
+                }
+                val byTag = allClients().associateBy { it.tag }
+                val ordered = baseOrder.mapNotNull { byTag[it] }
+
+                // Try healthy non-excluded clients first, then cooled-down / excluded clients as last resort
+                val primary = ordered.filter { it.tag != excludeClientTag && isClientHealthy(it.tag) }
+                val secondary = ordered.filter { it !in primary }
+
+                for (spec in primary + secondary) {
+                    tryClient(
+                        spec = spec,
+                        videoId = videoId,
+                        cookies = if (spec.sendCookies) cookies else "",
+                        visitorData = vd,
+                        sb = sbDeferred,
+                        errors = errors
+                    )?.let {
+                        streamCache[videoId] = it
+                        return@coroutineScope it
+                    }
+                }
+
+                // If every client failed on a potentially stale visitorData, rotate visitorData once and retry top 3
+                if (!forceRefresh) {
+                    val freshVd = getVisitorData(forceNew = true)
+                    if (freshVd.isNotBlank() && freshVd != vd) {
+                        val retryTags = if (cookies.isNotBlank()) listOf("TV", "VIS", "TV_EMB") else listOf("VIS", "TV_EMB", "TV")
+                        for (tag in retryTags) {
+                            val spec = byTag[tag] ?: continue
+                            tryClient(
+                                spec = spec,
+                                videoId = videoId,
+                                cookies = if (spec.sendCookies) cookies else "",
+                                visitorData = freshVd,
+                                sb = sbDeferred,
+                                errors = errors
+                            )?.let {
+                                streamCache[videoId] = it
+                                return@coroutineScope it
+                            }
+                        }
+                    }
+                }
+
+                lastExtractError = errors.joinToString(" | ")
+                null
+            }
+            finalResult
+        } finally {
+            ownerDeferred?.let { deferred ->
+                synchronized(inFlightLock) {
+                    if (inFlightExtracts[videoId] === deferred) {
+                        inFlightExtracts.remove(videoId)
+                    }
+                }
+                deferred.complete(finalResult)
+            }
         }
     }
 
     private suspend fun tryClient(
-        tag: String,
+        spec: ClientSpec,
         videoId: String,
-        clientObj: JSONObject,
-        clientIdHeader: String,
-        clientVerHeader: String,
-        userAgent: String,
         cookies: String,
         visitorData: String,
         sb: kotlinx.coroutines.Deferred<List<Pair<Double, Double>>>,
         errors: MutableList<String>
     ): StreamInfo? {
         return try {
+            val ctxObj = JSONObject().put("client", spec.buildClientObj(visitorData))
+            if (spec.thirdPartyEmbed) {
+                ctxObj.put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
+            }
             val payload = JSONObject().apply {
                 put("videoId", videoId)
-                put("context", JSONObject().put("client", clientObj))
+                put("context", ctxObj)
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
             }
             val rb = Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-                .header("User-Agent", userAgent)
-                .header("X-YouTube-Client-Name", clientIdHeader)
-                .header("X-YouTube-Client-Version", clientVerHeader)
+                .header("User-Agent", spec.userAgent)
+                .header("X-YouTube-Client-Name", spec.clientIdHeader)
+                .header("X-YouTube-Client-Version", spec.clientVerHeader)
                 .post(payload.toString().toRequestBody(jsonMedia))
             if (visitorData.isNotBlank()) {
                 rb.header("X-Goog-Visitor-Id", visitorData)
             }
             if (cookies.isNotBlank()) {
-                rb.header("Cookie", cookies)
-                rb.header("Origin", "https://www.youtube.com")
-                buildSapisidHash(cookies, "https://www.youtube.com")?.let {
-                    rb.header("Authorization", it)
-                }
+                attachAuthHeaders(rb, cookies, "https://www.youtube.com")
             }
             val body = http.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    errors.add("$tag HTTP ${resp.code}")
+                    if (resp.code == 403 || resp.code == 429) markClientFailed(spec.tag)
+                    errors.add("${spec.tag} HTTP ${resp.code}")
                     return null
                 }
-                resp.body?.string() ?: run { errors.add("$tag empty"); return null }
+                resp.body?.string() ?: run { errors.add("${spec.tag} empty"); return null }
             }
             val root = JSONObject(body)
             val status = root.optJSONObject("playabilityStatus")?.optString("status", "") ?: ""
             if (status != "OK") {
-                errors.add("$tag $status")
+                if (status == "LOGIN_REQUIRED") markClientFailed(spec.tag)
+                errors.add("${spec.tag} $status")
                 return null
             }
 
@@ -354,7 +558,7 @@ class InnerTubeClient {
             var bestScore = -1.0
             var bestKbps = 0.0
 
-            // Prefer audio-only adaptiveFormats first
+            // Prefer audio-only adaptiveFormats with original/default audio track scoring
             val adaptive = sd?.optJSONArray("adaptiveFormats")
             if (adaptive != null) {
                 for (i in 0 until adaptive.length()) {
@@ -363,11 +567,11 @@ class InnerTubeClient {
                     val url = f.optString("url", "")
                     if (!mime.startsWith("audio/") || url.isBlank()) continue
                     val kbps = f.optDouble("averageBitrate", f.optDouble("bitrate", 0.0)) / 1000.0
-                    val score = qualityScore(mime, kbps)
+                    val score = qualityScore(f, mime, kbps)
                     if (score > bestScore) { bestScore = score; bestFmt = f; bestKbps = kbps }
                 }
             }
-            // Fallback to progressive formats (e.g. VISIONOS muxed mp4 with AAC audio) if no audio-only direct URL
+            // Fallback to progressive formats (e.g. VISIONOS muxed mp4 with AAC audio)
             if (bestFmt == null) {
                 val prog = sd?.optJSONArray("formats")
                 if (prog != null) {
@@ -384,11 +588,43 @@ class InnerTubeClient {
                 }
             }
 
-            val fmt = bestFmt ?: run {
-                errors.add("$tag no-url")
+            var fmt = bestFmt ?: run {
+                errors.add("${spec.tag} no-url")
                 return null
             }
-            val audioUrl = fmt.optString("url", "")
+            var audioUrl = fmt.optString("url", "")
+
+            // Verify googlevideo accepts this URL past the 1 MiB / 60s gate (catches mid-song 403s upfront)
+            val initLen = fmt.optString("contentLength", "-1").toLongOrNull() ?: -1L
+            if (!probeStreamUrl(audioUrl, spec.userAgent, initLen)) {
+                // If adaptive audio 403'd (common on VISIONOS/TV), try progressive format on the same client
+                var progFallback: JSONObject? = null
+                var progKbps = 0.0
+                val prog = sd?.optJSONArray("formats")
+                if (prog != null) {
+                    for (i in 0 until prog.length()) {
+                        val f = prog.optJSONObject(i) ?: continue
+                        val u = f.optString("url", "")
+                        if (u.isBlank() || u == audioUrl) continue
+                        val kbps = f.optDouble("bitrate", 128000.0) / 1000.0
+                        if (progFallback == null || kbps > progKbps) {
+                            progFallback = f
+                            progKbps = kbps
+                        }
+                    }
+                }
+                val fallbackUrl = progFallback?.optString("url", "") ?: ""
+                val fbLen = progFallback?.optString("contentLength", "-1")?.toLongOrNull() ?: -1L
+                if (progFallback != null && fallbackUrl.isNotBlank() && probeStreamUrl(fallbackUrl, spec.userAgent, fbLen)) {
+                    fmt = progFallback
+                    audioUrl = fallbackUrl
+                    bestKbps = progKbps
+                } else {
+                    markClientFailed(spec.tag)
+                    errors.add("${spec.tag} gvs-403")
+                    return null
+                }
+            }
             val rawMime = fmt.optString("mimeType", "audio/mp4")
             val cleanMime = rawMime.substringBefore(";").trim()
             val codec = when {
@@ -399,6 +635,11 @@ class InnerTubeClient {
             }
             val kbpsInt = bestKbps.toInt().coerceAtMost(320)
             val qLabel = if (kbpsInt > 0) "$codec · $kbpsInt kbps" else codec
+            val contentLength = fmt.optString("contentLength", "-1").toLongOrNull() ?: -1L
+            val expireAtMs = parseExpireMs(audioUrl)
+            val trackingUrl = root.optJSONObject("playbackTracking")
+                ?.optJSONObject("videostatsPlaybackUrl")
+                ?.optString("baseUrl", "") ?: ""
 
             val vdObj = root.optJSONObject("videoDetails")
             val title = vdObj?.optString("title", "Unknown") ?: "Unknown"
@@ -409,6 +650,7 @@ class InnerTubeClient {
                 thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "") ?: ""
             } else ""
             val thumb = upgradeThumbUrl(rawThumb, videoId)
+
 
             StreamInfo(
                 id = videoId,
@@ -421,12 +663,65 @@ class InnerTubeClient {
                 bitrateKbps = kbpsInt,
                 codecLabel = codec,
                 qualityLabel = qLabel,
-                userAgent = userAgent,
-                sponsorSegments = sb.await()
+                userAgent = spec.userAgent,
+                sponsorSegments = sb.await(),
+                clientTag = spec.tag,
+                expireAtMs = expireAtMs,
+                playbackTrackingUrl = trackingUrl,
+                contentLength = contentLength
             )
         } catch (e: Exception) {
-            errors.add("$tag ${e.javaClass.simpleName}")
+            errors.add("${spec.tag} ${e.javaClass.simpleName}")
             null
+        }
+    }
+
+    /**
+     * Fast 1-byte Range probe against googlevideo using the exact same OkHttpClient & IP stack as playback.
+     * When contentLength > 1.2 MB, probes past the 1 MiB (~60s) attestation cutoff so clients that 403
+     * mid-song are caught immediately before ExoPlayer starts playing.
+     */
+    private fun probeStreamUrl(url: String, userAgent: String, contentLength: Long = -1L): Boolean {
+        return try {
+            val probeOffset = if (contentLength > 1_200_000L) {
+                (contentLength * 2L / 3L).coerceIn(1_200_000L, contentLength - 1L)
+            } else {
+                0L
+            }
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Range", "bytes=$probeOffset-$probeOffset")
+                .header("Accept-Encoding", "identity")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                resp.code == 200 || resp.code == 206
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * SimpMusic-style "Send back to Google" watch-history ping: notifies YouTube Music when a signed-in
+     * user plays a track so their real YTM algorithm and FEmusic_home Quick Picks keep improving.
+     */
+    suspend fun reportPlayback(stream: StreamInfo, cookies: String) = withContext(Dispatchers.IO) {
+        if (cookies.isBlank() || stream.playbackTrackingUrl.isBlank()) return@withContext
+        try {
+            val base = stream.playbackTrackingUrl
+                .replace("https://s.youtube.com", "https://music.youtube.com")
+            val sep = if (base.contains("?")) "&" else "?"
+            val url = "${base}${sep}cpn=${generateCpn()}&ver=2&c=WEB_REMIX&cver=1.20250101.01.00"
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", WEB_UA)
+                .header("Referer", "https://music.youtube.com/")
+                .get()
+            attachAuthHeaders(rb, cookies, "https://music.youtube.com")
+            http.newCall(rb.build()).execute().use { /* fire-and-forget */ }
+        } catch (_: Exception) {
         }
     }
 
@@ -511,11 +806,6 @@ class InnerTubeClient {
 
     /**
      * Builds a fresh, personalised "Quick picks" list on every call.
-     *
-     * Sources (fetched in parallel): YouTube Music radio for a few seeds taken from what is playing now, recent
-     * history (recency-weighted) and likes, plus the YT Music home feed (several pages). Tracks that show up in more
-     * than one source score higher; a random jitter makes each refresh different; songs shown on earlier refreshes
-     * (excludeIds) or heard recently (playedIds) are pushed down, and no more than 2 songs per artist are used.
      */
     suspend fun fetchQuickPicks(
         cookies: String = "",
@@ -594,7 +884,6 @@ class InnerTubeClient {
         return items.last()
     }
 
-    /** Seeds: what's playing now / last played, two recency-weighted recent plays, and one random like. */
     private fun pickSeeds(recent: List<String>, liked: List<String>): List<String> {
         val out = LinkedHashSet<String>()
         recent.firstOrNull()?.let { out.add(it) }
@@ -605,7 +894,6 @@ class InnerTubeClient {
         return out.toList()
     }
 
-    /** YT Music home feed incl. continuation pages (personalised when YouTube is linked). */
     private suspend fun fetchHomeFeed(cookies: String, limit: Int): List<Track> = withContext(Dispatchers.IO) {
         val out = mutableListOf<Track>()
         val seen = HashSet<String>()
@@ -625,7 +913,192 @@ class InnerTubeClient {
         out
     }
 
-    private fun browseJson(browseId: String?, continuation: String?, cookies: String): JSONObject? {
+    /**
+     * Fetches real YouTube Music Home shelves (Quick picks, Listen again, Forgotten favorites, Trending,
+     * New releases, Recommended albums/playlists) plus YTM's native mood filter chips (Relax, Workout, etc.).
+     */
+    suspend fun fetchHomeShelves(
+        cookies: String = "",
+        params: String? = null,
+        maxPages: Int = 3
+    ): Pair<List<HomeShelf>, List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        val shelves = mutableListOf<HomeShelf>()
+        val seenTitles = HashSet<String>()
+        val moods = mutableListOf<Pair<String, String>>()
+        val seenMoods = HashSet<String>()
+        try {
+            var root = browseJson("FEmusic_home", null, cookies, params) ?: return@withContext (shelves to moods)
+            collectMoodChips(root, moods, seenMoods)
+            collectHomeShelves(root, shelves, seenTitles)
+            var token = findContinuation(root)
+            var pages = 1
+            while (token != null && pages < maxPages && shelves.size < 10) {
+                root = browseJson(null, token, cookies, null) ?: break
+                collectHomeShelves(root, shelves, seenTitles)
+                token = findContinuation(root)
+                pages++
+            }
+        } catch (_: Exception) {
+        }
+        shelves to moods
+    }
+
+    private fun collectMoodChips(
+        node: Any?,
+        out: MutableList<Pair<String, String>>,
+        seen: MutableSet<String>
+    ) {
+        if (node == null || out.size >= 10) return
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("chipCloudChipRenderer")?.let { chip ->
+                    val label = extractRunsText(chip.optJSONObject("text")).trim()
+                    val ep = chip.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+                    val bId = ep?.optString("browseId", "") ?: ""
+                    val p = ep?.optString("params", "") ?: ""
+                    if (label.isNotBlank() && bId == "FEmusic_home" && p.isNotBlank() && seen.add(label.lowercase())) {
+                        out.add(label to p)
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < 10) {
+                    collectMoodChips(node.opt(keys.next()), out, seen)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= 10) break
+                    collectMoodChips(node.opt(i), out, seen)
+                }
+            }
+        }
+    }
+
+    private fun collectHomeShelves(
+        node: Any?,
+        out: MutableList<HomeShelf>,
+        seenTitles: MutableSet<String>
+    ) {
+        if (node == null || out.size >= 12) return
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicCarouselShelfRenderer")?.let { shelf ->
+                    val header = shelf.optJSONObject("header")
+                        ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                    val title = extractRunsText(header?.optJSONObject("title")).trim()
+                    val strapline = extractRunsText(header?.optJSONObject("strapline")).trim()
+                    val contents = shelf.optJSONArray("contents")
+                    if (title.isNotBlank() && contents != null && seenTitles.add(title.lowercase())) {
+                        val items = mutableListOf<HomeShelfItem>()
+                        val seenIds = HashSet<String>()
+                        var responsiveCount = 0
+                        for (i in 0 until contents.length()) {
+                            val entry = contents.optJSONObject(i) ?: continue
+                            entry.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
+                                parseResponsiveItem(r)?.let { t ->
+                                    if (seenIds.add(t.id)) {
+                                        responsiveCount++
+                                        items.add(
+                                            HomeShelfItem(
+                                                id = t.id,
+                                                title = t.title,
+                                                subtitle = t.channel,
+                                                thumbnail = t.thumbnail,
+                                                track = t
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            entry.optJSONObject("musicTwoRowItemRenderer")?.let { r ->
+                                parseTwoRowShelfItem(r)?.let { si ->
+                                    if (seenIds.add(si.id)) items.add(si)
+                                }
+                            }
+                        }
+                        if (items.isNotEmpty()) {
+                            val style = if (responsiveCount >= items.size / 2 && responsiveCount >= 4) {
+                                "quick_picks"
+                            } else {
+                                "carousel"
+                            }
+                            out.add(
+                                HomeShelf(
+                                    id = "shelf_${out.size}_${title.lowercase().replace(" ", "_")}",
+                                    title = title,
+                                    strapline = strapline,
+                                    style = style,
+                                    items = items
+                                )
+                            )
+                        }
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < 12) {
+                    collectHomeShelves(node.opt(keys.next()), out, seenTitles)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= 12) break
+                    collectHomeShelves(node.opt(i), out, seenTitles)
+                }
+            }
+        }
+    }
+
+    private fun parseTwoRowShelfItem(item: JSONObject): HomeShelfItem? {
+        val title = extractRunsText(item.optJSONObject("title")).trim()
+        if (title.isBlank()) return null
+        val subtitle = extractRunsText(item.optJSONObject("subtitle")).trim()
+        val nav = item.optJSONObject("navigationEndpoint")
+        val watchId = nav?.optJSONObject("watchEndpoint")?.optString("videoId", "") ?: ""
+        val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId", "") ?: ""
+        val thumbObj = item.optJSONObject("thumbnailRenderer")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+
+        if (watchId.length == 11) {
+            val artist = subtitle.split(" • ").map { it.trim() }
+                .firstOrNull { it.isNotBlank() && !it.equals("Song", true) && !it.equals("Video", true) } ?: ""
+            val thumb = extractBestThumb(thumbObj, watchId)
+            val track = Track(id = watchId, title = title, channel = artist, thumbnail = thumb)
+            return HomeShelfItem(
+                id = watchId,
+                title = title,
+                subtitle = artist.ifBlank { subtitle },
+                thumbnail = thumb,
+                track = track
+            )
+        }
+        if (browseId.isNotBlank()) {
+            val thumb = extractBestThumb(thumbObj, "")
+            val subLower = subtitle.lowercase()
+            val kind = when {
+                browseId.startsWith("UC") || subLower.startsWith("artist") -> "artist"
+                browseId.startsWith("MPRE") || browseId.startsWith("OLAK") ||
+                    subLower.startsWith("album") || subLower.startsWith("single") || subLower.startsWith("ep") -> "album"
+                else -> "playlist"
+            }
+            val col = BrowseItem(browseId = browseId, title = title, subtitle = subtitle, thumbnail = thumb, kind = kind)
+            return HomeShelfItem(
+                id = browseId,
+                title = title,
+                subtitle = subtitle,
+                thumbnail = thumb,
+                collection = col
+            )
+        }
+        return null
+    }
+
+    private fun browseJson(
+        browseId: String?,
+        continuation: String?,
+        cookies: String,
+        params: String? = null
+    ): JSONObject? {
         val url = if (continuation != null) {
             "https://music.youtube.com/youtubei/v1/browse?ctoken=$continuation&continuation=$continuation&type=next&prettyPrint=false"
         } else {
@@ -633,6 +1106,7 @@ class InnerTubeClient {
         }
         val payload = JSONObject().apply {
             if (browseId != null) put("browseId", browseId)
+            if (!params.isNullOrBlank()) put("params", params)
             put("context", musicContext())
         }
         val rb = Request.Builder()
@@ -643,8 +1117,7 @@ class InnerTubeClient {
             .header("X-YouTube-Client-Version", "1.20250101.01.00")
             .post(payload.toString().toRequestBody(jsonMedia))
         if (cookies.isNotBlank()) {
-            rb.header("Cookie", cookies)
-            buildSapisidHash(cookies, "https://music.youtube.com")?.let { rb.header("Authorization", it) }
+            attachAuthHeaders(rb, cookies, "https://music.youtube.com")
         }
         return http.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) null else JSONObject(resp.body?.string() ?: "{}")
@@ -672,7 +1145,6 @@ class InnerTubeClient {
 
     /** Infinite YouTube Music Radio autoplay for a seed track. */
     suspend fun fetchRadio(videoId: String, cookies: String = "", limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
-        // Full "radio" request first (params=wAEB is what YT Music itself sends); fall back to the plain request.
         val advanced = radioRequest(videoId, cookies, advanced = true, limit = limit)
         if (advanced.isNotEmpty()) advanced else radioRequest(videoId, cookies, advanced = false, limit = limit)
     }
@@ -698,10 +1170,7 @@ class InnerTubeClient {
             .post(payload.toString().toRequestBody(jsonMedia))
 
         if (cookies.isNotBlank()) {
-            rb.header("Cookie", cookies)
-            buildSapisidHash(cookies, "https://music.youtube.com")?.let {
-                rb.header("Authorization", it)
-            }
+            attachAuthHeaders(rb, cookies, "https://music.youtube.com")
         }
 
         val tracks = mutableListOf<Track>()

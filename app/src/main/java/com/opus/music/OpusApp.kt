@@ -24,4 +24,9 @@ class OpusApp : MultiDexApplication() {
         innerTube = InnerTubeClient()
         store = LibraryStore(applicationContext)
     }
+
+    companion object {
+        const val VERSION_NAME = "1.0.6"
+        const val VERSION_CODE = 8
+    }
 }

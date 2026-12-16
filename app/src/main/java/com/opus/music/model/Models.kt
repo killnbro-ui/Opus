@@ -65,6 +65,47 @@ data class Playlist(
     }
 }
 
+enum class SearchFilter(val label: String, val ytmParams: String?) {
+    TOP("Top", null),
+    SONGS("Songs", "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="),
+    ARTISTS("Artists", "EgWKAQIgAWoKEAMQBBAJEAoQBQ=="),
+    ALBUMS("Albums", "EgWKAQIYAWoKEAMQBBAJEAoQBQ=="),
+    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAMQBBAJEAoQBQ=="),
+    VIDEOS("Videos", "EgWKAQIQAWoKEAMQBBAJEAoQBQ==")
+}
+
+data class BrowseItem(
+    val browseId: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbnail: String = "",
+    val kind: String = "album" // "artist", "album", "playlist"
+)
+
+data class SearchBundle(
+    val query: String,
+    val filter: SearchFilter,
+    val tracks: List<Track> = emptyList(),
+    val collections: List<BrowseItem> = emptyList()
+)
+
+data class HomeShelfItem(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbnail: String = "",
+    val track: Track? = null,
+    val collection: BrowseItem? = null
+)
+
+data class HomeShelf(
+    val id: String,
+    val title: String,
+    val strapline: String = "",
+    val style: String = "carousel", // "quick_picks" (4-row horizontal pager), "carousel" (square cover-art row)
+    val items: List<HomeShelfItem> = emptyList()
+)
+
 data class StreamInfo(
     val id: String,
     val title: String,
@@ -78,7 +119,11 @@ data class StreamInfo(
     val qualityLabel: String,
     val userAgent: String,
     val sponsorSegments: List<Pair<Double, Double>> = emptyList(),
-    val fetchedAtMs: Long = System.currentTimeMillis()
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+    val clientTag: String = "",
+    val expireAtMs: Long = 0L,
+    val playbackTrackingUrl: String = "",
+    val contentLength: Long = -1L
 )
 
 data class LyricLine(
@@ -95,21 +140,35 @@ data class LyricsResult(
 )
 
 data class AppSettings(
-    val themeMode: Int = 0, // 0=Dark, 1=Light, 2=Baby Pink, 3=Christmas
+    val themeMode: Int = 0, // 0=Dark, 1=Light, 2=Baby Pink, 3=AMOLED
+    val playerStyle: Int = 0, // 0=Classic Glass, 1=Material 3 Expressive, 2=Blur Liquid Glass
     val glowEnabled: Boolean = true,
     val lyricsEnabled: Boolean = true,
     val sponsorBlock: Boolean = true,
     val autoUpdateCheck: Boolean = true,
-    val ytCookies: String = ""
+    val ytCookies: String = "",
+    val listenTogetherName: String = "",
+    val listenTogetherServer: String = "",
+    val profileAvatarPath: String = "",
+    val liquidGlassEnabled: Boolean = true,
+    val liquidGlassTint: Float = 0.36f,
+    val accentColorHex: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("themeMode", themeMode)
-        put("darkTheme", themeMode == 0)
+        put("darkTheme", themeMode == 0 || themeMode == 3)
+        put("playerStyle", playerStyle)
         put("glowEnabled", glowEnabled)
         put("lyricsEnabled", lyricsEnabled)
         put("sponsorBlock", sponsorBlock)
         put("autoUpdateCheck", autoUpdateCheck)
         put("ytCookies", ytCookies)
+        put("listenTogetherName", listenTogetherName)
+        put("listenTogetherServer", listenTogetherServer)
+        put("profileAvatarPath", profileAvatarPath)
+        put("liquidGlassEnabled", liquidGlassEnabled)
+        put("liquidGlassTint", liquidGlassTint.toDouble())
+        put("accentColorHex", accentColorHex)
     }
 
     companion object {
@@ -122,11 +181,18 @@ data class AppSettings(
             }
             return AppSettings(
                 themeMode = mode,
+                playerStyle = o.optInt("playerStyle", 0).coerceIn(0, 2),
                 glowEnabled = o.optBoolean("glowEnabled", true),
                 lyricsEnabled = o.optBoolean("lyricsEnabled", true),
                 sponsorBlock = o.optBoolean("sponsorBlock", true),
                 autoUpdateCheck = o.optBoolean("autoUpdateCheck", true),
-                ytCookies = o.optString("ytCookies", "")
+                ytCookies = o.optString("ytCookies", ""),
+                listenTogetherName = o.optString("listenTogetherName", ""),
+                listenTogetherServer = o.optString("listenTogetherServer", ""),
+                profileAvatarPath = o.optString("profileAvatarPath", ""),
+                liquidGlassEnabled = o.optBoolean("liquidGlassEnabled", true),
+                liquidGlassTint = o.optDouble("liquidGlassTint", 0.36).toFloat().coerceIn(0f, 1f),
+                accentColorHex = o.optString("accentColorHex", "")
             )
         }
     }
@@ -137,5 +203,7 @@ data class LibraryData(
     val history: List<Track> = emptyList(),
     val downloads: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
-    val settings: AppSettings = AppSettings()
+    val settings: AppSettings = AppSettings(),
+    val recentSearches: List<String> = emptyList(),
+    val playCounts: Map<String, Int> = emptyMap()
 )

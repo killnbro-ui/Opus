@@ -6,7 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import com.opus.music.BuildConfig
+import com.opus.music.OpusApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -42,7 +42,7 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=15")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "OpusAndroid/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "OpusAndroid/${OpusApp.VERSION_NAME}")
                 .build()
 
             val body = http.newCall(req).execute().use { resp ->
@@ -73,7 +73,7 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
                 if (apkUrl.isBlank()) continue
 
                 val remoteVer = normalizeVersion(tag)
-                if (isNewerVersion(remoteVer, BuildConfig.VERSION_NAME)) {
+                if (isNewerVersion(remoteVer, OpusApp.VERSION_NAME)) {
                     val notes = rel.optString("body", "").trim()
                         .ifBlank { "Bug fixes and improvements." }
                     return@withContext AppUpdateInfo(
@@ -106,7 +106,7 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
         try {
             val req = Request.Builder()
                 .url(update.apkUrl)
-                .header("User-Agent", "OpusAndroid/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "OpusAndroid/${OpusApp.VERSION_NAME}")
                 .build()
 
             http.newCall(req).execute().use { resp ->

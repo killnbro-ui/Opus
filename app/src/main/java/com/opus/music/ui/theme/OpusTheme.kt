@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 data class OpusGlassColors(
     val isDark: Boolean,
@@ -36,7 +37,7 @@ val DarkGlassColors = OpusGlassColors(
     surface = Color(0xFF16161A),
     text = Color(0xFFF5F5F7),
     muted = Color(0xFFA0A0A8),
-    accent = Color(0xFFFF4E45),
+    accent = Color(0xFF7FD1C8),
     glassTop = Color(0x22FFFFFF),
     glassBottom = Color(0x0BFFFFFF),
     glassBase = Color(0xB8141418),
@@ -49,7 +50,7 @@ val LightGlassColors = OpusGlassColors(
     surface = Color(0xFFFFFFFF),
     text = Color(0xFF111114),
     muted = Color(0xFF62626C),
-    accent = Color(0xFFE53935),
+    accent = Color(0xFF2B7A78),
     glassTop = Color(0xE8FFFFFF),
     glassBottom = Color(0xB8FFFFFF),
     glassBase = Color(0xCCFFFFFF),
@@ -69,23 +70,38 @@ val BabyPinkGlassColors = OpusGlassColors(
     glassRim = Color(0x45FF6FA5)
 )
 
-val ChristmasGlassColors = OpusGlassColors(
+val AmoledGlassColors = OpusGlassColors(
     isDark = true,
-    bg = Color(0xFF071611),
-    surface = Color(0xFF0E241C),
-    text = Color(0xFFFAF6F0),
-    muted = Color(0xFFA7BDB3),
-    accent = Color(0xFFE63946),
-    glassTop = Color(0x28FFD166),
-    glassBottom = Color(0x141B4332),
-    glassBase = Color(0xC20D221A),
-    glassRim = Color(0x55FFD166)
+    bg = Color(0xFF000000),
+    surface = Color(0xFF09090B),
+    text = Color(0xFFF5F5F7),
+    muted = Color(0xFF94949C),
+    accent = Color(0xFF7FD1C8),
+    glassTop = Color(0x1CFFFFFF),
+    glassBottom = Color(0x08FFFFFF),
+    glassBase = Color(0xD9050507),
+    glassRim = Color(0x28FFFFFF)
 )
+
+fun parseHexColorOrNull(hex: String?): Color? {
+    if (hex.isNullOrBlank()) return null
+    val clean = hex.trim().removePrefix("#")
+    if (clean.length != 6) return null
+    val rgb = clean.toLongOrNull(16) ?: return null
+    return Color(0xFF000000L or rgb)
+}
+
+fun colorToHex(color: Color): String {
+    val r = (color.red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (color.green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (color.blue * 255f).roundToInt().coerceIn(0, 255)
+    return String.format("#%02X%02X%02X", r, g, b)
+}
 
 val LocalOpusColors = staticCompositionLocalOf { DarkGlassColors }
 
 /**
- * Lightweight, 60fps Liquid Glass surface modifier (works across Android 5.0 API 21 -> Android 15 API 35).
+ * Lightweight, 60fps Liquid Glass surface modifier (works across Android 6.0 API 23 -> Android 16 API 36).
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -108,14 +124,17 @@ fun Modifier.liquidGlass(
 @Composable
 fun OpusTheme(
     themeMode: Int,
+    customAccentHex: String = "",
     content: @Composable () -> Unit
 ) {
-    val glass = when (themeMode) {
+    val baseGlass = when (themeMode) {
         1 -> LightGlassColors
         2 -> BabyPinkGlassColors
-        3 -> ChristmasGlassColors
+        3 -> AmoledGlassColors
         else -> DarkGlassColors
     }
+    val customAccent = parseHexColorOrNull(customAccentHex)
+    val glass = if (customAccent != null) baseGlass.copy(accent = customAccent) else baseGlass
     val scheme = if (glass.isDark) {
         darkColorScheme(
             primary = glass.accent,

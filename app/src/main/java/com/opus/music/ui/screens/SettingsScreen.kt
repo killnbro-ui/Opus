@@ -1,16 +1,23 @@
 package com.opus.music.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
@@ -21,8 +28,10 @@ import androidx.compose.ui.unit.sp
 import com.opus.music.model.AppSettings
 import com.opus.music.model.LibraryData
 import com.opus.music.ui.theme.LocalOpusColors
+import com.opus.music.ui.theme.colorToHex
 import com.opus.music.ui.theme.liquidGlass
 import java.io.File
+import kotlin.math.roundToInt
 
 private const val RELEASES_URL = "https://github.com/killnbro-ui/Opus/releases"
 
@@ -123,6 +132,8 @@ fun SettingsContent(
     onCheckUpdate: () -> Unit,
     onOpenInstallPermission: () -> Unit,
     onSetTheme: (Int) -> Unit,
+    onPickProfileAvatar: () -> Unit = {},
+    onResetProfileAvatar: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onLinkYouTube: () -> Unit,
     onUnlinkYouTube: () -> Unit,
@@ -160,7 +171,7 @@ fun SettingsContent(
                     }
                     val themeRows = listOf(
                         listOf(0 to "Dark", 1 to "Light"),
-                        listOf(2 to "Baby Pink", 3 to "Christmas")
+                        listOf(2 to "Baby Pink", 3 to "AMOLED")
                     )
                     themeRows.forEach { rowItems ->
                         Row(
@@ -191,6 +202,128 @@ fun SettingsContent(
                         }
                     }
                 }
+                AccentColorPickerSection(
+                    accentHex = settings.accentColorHex,
+                    onSelectHex = { hex -> onUpdateSettings { it.copy(accentColorHex = hex) } }
+                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Now Playing UI style", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Switch between Classic, M3 Expressive, or Blur Liquid Glass", color = colors.muted, fontSize = 11.sp)
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        listOf(
+                            0 to "Classic",
+                            1 to "M3 Expressive",
+                            2 to "Blur Glass"
+                        ).forEach { (idx, label) ->
+                            val sel = settings.playerStyle == idx
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        if (sel) colors.glassTop else Color.Transparent,
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { onUpdateSettings { it.copy(playerStyle = idx) } }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (sel) colors.accent else colors.text,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Enable Liquid Glass",
+                    subtitle = "Real-time glass refraction on Android 13+ · frosted blur on older devices",
+                    onClick = { onUpdateSettings { it.copy(liquidGlassEnabled = !it.liquidGlassEnabled) } },
+                    trailing = {
+                        Switch(
+                            checked = settings.liquidGlassEnabled,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(liquidGlassEnabled = v) } },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = colors.accent
+                            )
+                        )
+                    }
+                )
+                if (settings.liquidGlassEnabled) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Liquid Glass look", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                when {
+                                    settings.liquidGlassTint < 0.25f -> "Clear"
+                                    settings.liquidGlassTint > 0.65f -> "Tinted"
+                                    else -> "Balanced"
+                                },
+                                color = colors.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Slider(
+                            value = settings.liquidGlassTint,
+                            onValueChange = { v -> onUpdateSettings { it.copy(liquidGlassTint = v.coerceIn(0f, 1f)) } },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.glassRim
+                            )
+                        )
+                    }
+                }
+                val hasAvatar = settings.profileAvatarPath.isNotBlank() && File(settings.profileAvatarPath).exists()
+                SettingRow(
+                    icon = Icons.Rounded.AccountCircle,
+                    title = "Home profile picture",
+                    subtitle = if (hasAvatar) "Custom photo active · tap to change" else "Replace the Opus logo in the top bar",
+                    onClick = onPickProfileAvatar,
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (hasAvatar) {
+                                AsyncImage(
+                                    model = File(settings.profileAvatarPath),
+                                    contentDescription = "Profile",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(32.dp).clip(CircleShape)
+                                )
+                                TextButton(onClick = onResetProfileAvatar, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                    Text("Reset", color = colors.accent, fontSize = 12.sp)
+                                }
+                            } else {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.muted)
+                            }
+                        }
+                    }
+                )
                 SettingSwitchRow(
                     Icons.Rounded.AutoAwesome, "Artwork glow",
                     "Blurred album-art background (Android 12+)",
@@ -320,5 +453,264 @@ fun SettingsContent(
                 TextButton(onClick = { confirm = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun AccentColorPickerSection(
+    accentHex: String,
+    onSelectHex: (String) -> Unit
+) {
+    val colors = LocalOpusColors.current
+    var showCustom by remember { mutableStateOf(false) }
+
+    val presets = remember {
+        listOf(
+            "#7FD1C8" to "Frost",
+            "#F5F5F7" to "White",
+            "#FF5A5F" to "Coral",
+            "#4DA3FF" to "Sky",
+            "#A78BFA" to "Violet",
+            "#34D399" to "Mint",
+            "#FBBF24" to "Amber",
+            "#FF4D8D" to "Rose"
+        )
+    }
+
+    val currentHex = remember(colors.accent) { colorToHex(colors.accent) }
+    fun colorToHsv(c: Color): FloatArray {
+        val out = FloatArray(3)
+        android.graphics.Color.RGBToHSV(
+            (c.red * 255f).roundToInt().coerceIn(0, 255),
+            (c.green * 255f).roundToInt().coerceIn(0, 255),
+            (c.blue * 255f).roundToInt().coerceIn(0, 255),
+            out
+        )
+        return out
+    }
+    val initialHsv = remember { colorToHsv(colors.accent) }
+    var hue by remember { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember { mutableFloatStateOf(initialHsv[1]) }
+    var bri by remember { mutableFloatStateOf(initialHsv[2].coerceAtLeast(0.25f)) }
+
+    fun syncSlidersFrom(c: Color) {
+        val hsv = colorToHsv(c)
+        hue = hsv[0]
+        sat = hsv[1]
+        bri = hsv[2].coerceAtLeast(0.25f)
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.ColorLens, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Accent color", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (accentHex.isBlank()) "Theme default ($currentHex)" else currentHex,
+                    color = colors.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (accentHex.isNotBlank()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.glassTop)
+                        .clickable { onSelectHex(""); showCustom = false }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text("Reset", color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (showCustom) colors.accent.copy(alpha = 0.22f) else colors.glassTop)
+                    .clickable { if (!showCustom) syncSlidersFrom(colors.accent); showCustom = !showCustom }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    if (showCustom) "Done" else "Custom",
+                    color = if (showCustom) colors.accent else colors.text,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // Quick-pick swatches
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            presets.forEach { (hex, _) ->
+                val swatchColor = Color(android.graphics.Color.parseColor(hex))
+                val isSelected = currentHex.equals(hex, ignoreCase = true)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(swatchColor)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) colors.text else Color.White.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        )
+                        .clickable { syncSlidersFrom(swatchColor); onSelectHex(hex) }
+                ) {
+                    if (isSelected) {
+                        val lum = 0.299f * swatchColor.red + 0.587f * swatchColor.green + 0.114f * swatchColor.blue
+                        Icon(
+                            Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = if (lum > 0.65f) Color(0xFF111114) else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCustom) {
+            val rainbowColors = remember {
+                listOf(
+                    Color.hsv(0f, 1f, 1f),
+                    Color.hsv(60f, 1f, 1f),
+                    Color.hsv(120f, 1f, 1f),
+                    Color.hsv(180f, 1f, 1f),
+                    Color.hsv(240f, 1f, 1f),
+                    Color.hsv(300f, 1f, 1f),
+                    Color.hsv(360f, 1f, 1f)
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Hue", color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text("${hue.roundToInt()}°", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(rainbowColors))
+                    )
+                    Slider(
+                        value = hue,
+                        onValueChange = { h ->
+                            hue = h
+                            onSelectHex(colorToHex(Color.hsv(hue, sat, bri)))
+                        },
+                        valueRange = 0f..360f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Saturation", color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text("${(sat * 100f).roundToInt()}%", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.hsv(hue, 0f, bri), Color.hsv(hue, 1f, bri))
+                                )
+                            )
+                    )
+                    Slider(
+                        value = sat,
+                        onValueChange = { s ->
+                            sat = s
+                            onSelectHex(colorToHex(Color.hsv(hue, sat, bri)))
+                        },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Brightness", color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text("${(bri * 100f).roundToInt()}%", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.hsv(hue, sat, 0.25f), Color.hsv(hue, sat, 1f))
+                                )
+                            )
+                    )
+                    Slider(
+                        value = bri,
+                        onValueChange = { b ->
+                            bri = b
+                            onSelectHex(colorToHex(Color.hsv(hue, sat, bri)))
+                        },
+                        valueRange = 0.25f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+        }
     }
 }

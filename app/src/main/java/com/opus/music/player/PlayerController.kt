@@ -41,8 +41,8 @@ data class PlayerUiState(
     val offlinePlaying: Boolean = false,
     val shuffle: Boolean = false,
     val repeatMode: Int = 0, // 0=off, 1=all, 2=one
-    val glowColor1: Color = Color(0xFFFF4E45),
-    val glowColor2: Color = Color(0xFF4ECDC4),
+    val glowColor1: Color = Color(0xFF8DA89F),
+    val glowColor2: Color = Color(0xFF5D7682),
     val lyrics: LyricsResult? = null,
     val lyricsLines: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
@@ -180,7 +180,7 @@ class PlayerController(
                         }
                     }
                 }
-                delay(250.milliseconds)
+                delay(if (_ui.value.isPlaying) 100.milliseconds else 250.milliseconds)
             }
         }
     }
@@ -282,7 +282,11 @@ class PlayerController(
     fun fetchLyricsFor(track: Track) {
         scope.launch {
             _ui.value = _ui.value.copy(lyricsLoading = true)
-            val res = lyricsRepo.fetchLyrics(track.id, track.title, track.channel, track.durationSec)
+            val bestDurSec = track.durationSec.takeIf { it > 10L }
+                ?: (_ui.value.durationMs / 1000L).takeIf { it > 10L }
+                ?: innerTube.peekStream(track.id)?.durationSec
+                ?: 0L
+            val res = lyricsRepo.fetchLyrics(track.id, track.title, track.channel, bestDurSec)
             if (_ui.value.currentTrack?.id == track.id) {
                 val dur = _ui.value.durationMs.takeIf { it > 15_000L } ?: (track.durationSec * 1000L)
                 val displayLines = when {

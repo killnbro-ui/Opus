@@ -27,12 +27,27 @@ class LibraryStore(private val context: Context) {
             }
             val plsArr = root.optJSONArray("playlists") ?: JSONArray()
             val pls = (0 until plsArr.length()).mapNotNull { plsArr.optJSONObject(it)?.let(Playlist::fromJson) }
+            val searchesArr = root.optJSONArray("recentSearches") ?: JSONArray()
+            val searches = (0 until searchesArr.length())
+                .mapNotNull { searchesArr.optString(it, "").trim().ifBlank { null } }
+            val countsObj = root.optJSONObject("playCounts")
+            val counts = LinkedHashMap<String, Int>()
+            if (countsObj != null) {
+                val keys = countsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = countsObj.optInt(k, 0)
+                    if (v > 0) counts[k] = v
+                }
+            }
             LibraryData(
                 liked = parseTracks("liked"),
                 history = parseTracks("history"),
                 downloads = parseTracks("downloads").filter { it.localFile != null && File(it.localFile).exists() },
                 playlists = pls,
-                settings = AppSettings.fromJson(root.optJSONObject("settings"))
+                settings = AppSettings.fromJson(root.optJSONObject("settings")),
+                recentSearches = searches,
+                playCounts = counts
             )
         } catch (_: Exception) {
             LibraryData()
@@ -43,12 +58,18 @@ class LibraryStore(private val context: Context) {
     private fun save(data: LibraryData) {
         _state.value = data
         try {
+            val countsObj = JSONObject()
+            for ((k, v) in data.playCounts) {
+                countsObj.put(k, v)
+            }
             val root = JSONObject().apply {
                 put("liked", JSONArray().apply { data.liked.forEach { put(it.toJson()) } })
                 put("history", JSONArray().apply { data.history.forEach { put(it.toJson()) } })
                 put("downloads", JSONArray().apply { data.downloads.forEach { put(it.toJson()) } })
                 put("playlists", JSONArray().apply { data.playlists.forEach { put(it.toJson()) } })
                 put("settings", data.settings.toJson())
+                put("recentSearches", JSONArray().apply { data.recentSearches.forEach { put(it) } })
+                put("playCounts", countsObj)
             }
             val tmp = File(context.filesDir, "opus_library.json.tmp")
             tmp.writeText(root.toString())
@@ -74,11 +95,31 @@ class LibraryStore(private val context: Context) {
     fun addHistory(track: Track) {
         val cur = _state.value
         val dedup = listOf(track) + cur.history.filterNot { it.id == track.id }
-        save(cur.copy(history = dedup.take(80)))
+        val updatedCounts = LinkedHashMap(cur.playCounts)
+        val prev = updatedCounts[track.id] ?: 0
+        updatedCounts[track.id] = prev + 1
+        save(cur.copy(history = dedup.take(80), playCounts = updatedCounts))
     }
 
     fun clearHistory() {
-        save(_state.value.copy(history = emptyList()))
+        save(_state.value.copy(history = emptyList(), playCounts = emptyMap()))
+    }
+
+    fun addRecentSearch(query: String) {
+        val q = query.trim()
+        if (q.length < 2) return
+        val cur = _state.value
+        val updated = (listOf(q) + cur.recentSearches.filterNot { it.equals(q, ignoreCase = true) }).take(12)
+        save(cur.copy(recentSearches = updated))
+    }
+
+    fun removeRecentSearch(query: String) {
+        val cur = _state.value
+        save(cur.copy(recentSearches = cur.recentSearches.filterNot { it.equals(query, ignoreCase = true) }))
+    }
+
+    fun clearRecentSearches() {
+        save(_state.value.copy(recentSearches = emptyList()))
     }
 
     fun clearDownloads() {

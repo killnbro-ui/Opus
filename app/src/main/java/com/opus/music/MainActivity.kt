@@ -2,20 +2,26 @@ package com.opus.music
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import java.io.File
+import java.io.FileOutputStream
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,8 +29,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -32,35 +40,55 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import android.os.Build
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
-import com.opus.music.data.InnerTubeClient
-import androidx.compose.ui.platform.LocalContext
-import com.opus.music.BuildConfig
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.opus.music.ui.components.LocalLiquidBackdrop
+import com.opus.music.ui.components.simpmusicLiquidGlass
 import com.opus.music.data.AppUpdateInfo
 import com.opus.music.data.AppUpdater
-import com.opus.music.data.SpotifyImporter
+import com.opus.music.data.HomeFeedState
+import com.opus.music.data.HomeMoodChip
+import com.opus.music.data.HomeRepository
+import com.opus.music.data.InnerTubeClient
 import com.opus.music.data.LibraryStore
+import com.opus.music.data.ListenTogetherManager
 import com.opus.music.data.LyricsRepository
+import com.opus.music.data.SearchEngine
+import com.opus.music.data.SpotifyImporter
+import com.opus.music.model.BrowseItem
+import com.opus.music.model.LibraryData
 import com.opus.music.model.Track
 import com.opus.music.player.PlayerController
+import com.opus.music.player.PlayerUiState
+import com.opus.music.ui.components.OpusTopBar
 import com.opus.music.ui.screens.*
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.OpusTheme
 import com.opus.music.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
     private lateinit var store: LibraryStore
@@ -74,14 +102,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Android 13+: without this the lock-screen / notification player controls never show up.
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        // Shared with the playback service, so the queue keeps working even if this Activity is destroyed.
         val app = application as OpusApp
         store = app.store
         innerTube = app.innerTube
@@ -91,7 +117,7 @@ class MainActivity : ComponentActivity() {
             val lib by store.state.collectAsState()
             val ui by player.ui.collectAsState()
 
-            OpusTheme(themeMode = lib.settings.themeMode) {
+            OpusTheme(themeMode = lib.settings.themeMode, customAccentHex = lib.settings.accentColorHex) {
                 OpusMobileApp(
                     lib = lib,
                     ui = ui,
@@ -109,41 +135,117 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun homeGreeting(): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when (hour) {
+        in 5..11 -> "Good morning"
+        in 12..16 -> "Good afternoon"
+        in 17..21 -> "Good evening"
+        else -> "Late night"
+    }
+}
+
 @Composable
 private fun OpusMobileApp(
-    lib: com.opus.music.model.LibraryData,
-    ui: com.opus.music.player.PlayerUiState,
+    lib: LibraryData,
+    ui: PlayerUiState,
     innerTube: InnerTubeClient,
     store: LibraryStore,
     player: PlayerController
 ) {
     val colors = LocalOpusColors.current
     val scope = rememberCoroutineScope()
+    val appContext = LocalContext.current
 
-    var navTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Explore, 2=Library, 3=Settings
-    var query by remember { mutableStateOf("") }
-    var quickPicks by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var searchResults by remember { mutableStateOf<List<Track>?>(null) }
+    // Segregated logic engines
+    val searchEngine = remember(innerTube) { SearchEngine(innerTube) }
+    val homeRepo = remember(innerTube, searchEngine) { HomeRepository(innerTube, searchEngine) }
+    val spotifyImporter = remember(innerTube) { SpotifyImporter(innerTube) }
+    val appUpdater = remember { AppUpdater() }
+    var showSplash by remember { mutableStateOf(true) }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                // Remove old avatar files so Coil always loads fresh
+                appContext.filesDir.listFiles()?.filter { it.name.startsWith("profile_avatar_") }?.forEach { it.delete() }
+                val dest = File(appContext.filesDir, "profile_avatar_${System.currentTimeMillis()}.jpg")
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+                }
+                if (dest.exists() && dest.length() > 0L) {
+                    store.updateSettings { it.copy(profileAvatarPath = dest.absolutePath) }
+                    player.showToast("Profile picture updated")
+                }
+            } catch (_: Exception) {
+                player.showToast("Could not load selected image")
+            }
+        }
+    }
+    val listenTogether = remember(innerTube) { ListenTogetherManager(innerTube.http) }
+    val roomState by listenTogether.state.collectAsState()
+    var listenTogetherOpen by remember { mutableStateOf(false) }
+
+    DisposableEffect(listenTogether) {
+        listenTogether.onToast = { msg -> player.showToast(msg) }
+        listenTogether.onRemoteSync = { payload ->
+            scope.launch {
+                val curTrack = player.ui.value.currentTrack
+                if (curTrack?.id != payload.track.id) {
+                    player.playList(listOf(payload.track), 0)
+                }
+                if (kotlin.math.abs(player.ui.value.positionMs - payload.positionMs) > 2500L) {
+                    player.seekTo(payload.positionMs)
+                }
+                if (player.ui.value.isPlaying != payload.isPlaying) {
+                    player.togglePlayPause()
+                }
+            }
+        }
+        onDispose {
+            listenTogether.onToast = null
+            listenTogether.onRemoteSync = null
+            listenTogether.leaveRoom()
+        }
+    }
+
+    // Broadcast host playback changes to connected Listen Together room
+    LaunchedEffect(roomState.inRoom, roomState.isHost, ui.currentTrack?.id, ui.isPlaying, ui.positionMs / 3000L) {
+        if (roomState.inRoom && roomState.isHost) {
+            listenTogether.broadcastPlayback(ui.currentTrack, ui.isPlaying, ui.positionMs)
+        }
+    }
+
+    // Navigation: 0=Home, 1=Search, 2=Library, 3=Settings (Spotify / SimpMusic layout)
+    var navTab by remember { mutableIntStateOf(0) }
+    var selectedMood by remember { mutableStateOf(HomeRepository.DEFAULT_MOODS.first()) }
+    var homeFeed by remember { mutableStateOf(HomeFeedState()) }
     var feedLoading by remember { mutableStateOf(true) }
+
+    // Detail overlays
     var nowPlayingOpen by remember { mutableStateOf(false) }
+    var openedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var openedCollection by remember { mutableStateOf<BrowseItem?>(null) }
+    var collectionTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var collectionLoading by remember { mutableStateOf(false) }
+    var libraryBucketOpen by remember { mutableStateOf(false) }
+
+    // Dialog states
     var showYtLogin by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var showSaveToPlaylistDialog by remember { mutableStateOf(false) }
     var newPlName by remember { mutableStateOf("") }
-    var openedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showSpotifyDialog by remember { mutableStateOf(false) }
     var spotifyUrl by remember { mutableStateOf("") }
     var spotifyImporting by remember { mutableStateOf(false) }
     var spotifyStatus by remember { mutableStateOf("") }
     var spotifyProgress by remember { mutableFloatStateOf(0f) }
-    val spotifyImporter = remember(innerTube) { SpotifyImporter(innerTube) }
-    val appContext = LocalContext.current
-    val appUpdater = remember { AppUpdater() }
+
+    // Auto-updater states
     var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableFloatStateOf(0f) }
     var updateStatus by remember { mutableStateOf("") }
-
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateMessage by remember { mutableStateOf("") }
 
@@ -172,43 +274,63 @@ private fun OpusMobileApp(
         }
     }
 
-    // Ids already shown on earlier refreshes (this session) so each refresh brings new songs.
-    val shownPicks = remember { LinkedHashSet<String>() }
-
-    fun loadQuickPicks() {
+    fun loadHomeFeed(mood: HomeMoodChip = selectedMood) {
+        selectedMood = mood
         scope.launch {
             feedLoading = true
-            val recent = (listOfNotNull(ui.currentTrack?.id) + lib.history.take(25).map { it.id }).distinct()
-            val picks = innerTube.fetchQuickPicks(
-                cookies = lib.settings.ytCookies,
-                recentIds = recent,
-                likedIds = lib.liked.take(40).map { it.id },
-                playedIds = lib.history.take(40).map { it.id }.toSet(),
-                excludeIds = shownPicks.toSet(),
-                limit = 12
+            val next = homeRepo.loadHome(mood, lib, ui.currentTrack?.id)
+            homeFeed = next.copy(
+                moods = if (mood.id == "all" && next.moods.isNotEmpty()) next.moods else homeFeed.moods
             )
-            if (picks.isNotEmpty()) {
-                quickPicks = picks
-                picks.forEach { shownPicks.add(it.id) }
-                while (shownPicks.size > 150) shownPicks.remove(shownPicks.first())
-            }
             feedLoading = false
         }
     }
 
-    LaunchedEffect(lib.settings.ytCookies) {
-        loadQuickPicks()
+    fun openBrowseCollection(item: BrowseItem) {
+        openedCollection = item
+        collectionTracks = emptyList()
+        collectionLoading = true
+        scope.launch {
+            collectionTracks = searchEngine.browseCollection(item, lib.settings.ytCookies)
+            collectionLoading = false
+        }
     }
 
-    BackHandler(enabled = nowPlayingOpen || openedPlaylistId != null || searchResults != null) {
+    LaunchedEffect(lib.settings.ytCookies) {
+        loadHomeFeed(selectedMood)
+    }
+
+    BackHandler(enabled = listenTogetherOpen || nowPlayingOpen || openedCollection != null || openedPlaylistId != null) {
         when {
+            listenTogetherOpen -> listenTogetherOpen = false
             nowPlayingOpen -> nowPlayingOpen = false
+            openedCollection != null -> openedCollection = null
             openedPlaylistId != null -> openedPlaylistId = null
-            else -> {
-                searchResults = null
-                query = ""
-            }
         }
+    }
+
+    val jumpBackIn = remember(lib.history, lib.liked) { homeRepo.jumpBackIn(lib) }
+    val topTitle = when (navTab) {
+        0 -> homeGreeting()
+        1 -> "Search"
+        2 -> "Your Library"
+        else -> "Settings"
+    }
+
+    val hazeState = remember { HazeState() }
+    val liquidBackdrop = rememberLayerBackdrop {
+        drawRect(colors.bg)
+        drawContent()
+    }
+    val lgEnabled = lib.settings.liquidGlassEnabled
+    val lgTint = lib.settings.liquidGlassTint
+    val frostedGlassStyle = remember(colors.isDark, colors.bg) {
+        HazeStyle(
+            backgroundColor = colors.bg,
+            tints = listOf(HazeTint(color = colors.bg.copy(alpha = if (colors.isDark) 0.54f else 0.64f))),
+            blurRadius = 24.dp,
+            noiseFactor = 0.22f
+        )
     }
 
     Box(
@@ -226,57 +348,77 @@ private fun OpusMobileApp(
                     .graphicsLayer {
                         scaleX = 1.25f
                         scaleY = 1.25f
-                        alpha = if (colors.isDark) 0.14f else 0.08f
+                        alpha = if (lib.settings.themeMode == 3) 0.07f else if (colors.isDark) 0.14f else 0.08f
                     }
                     .blur(110.dp, BlurredEdgeTreatment.Unbounded)
             )
         }
 
-        if (lib.settings.themeMode == 3) {
-            ChristmasBackdrop()
-        }
-
+        val isFullBleedDetail = openedCollection != null || openedPlaylistId != null || (navTab == 2 && libraryBucketOpen)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .layerBackdrop(liquidBackdrop)
+                .haze(state = hazeState)
+                .then(if (isFullBleedDetail) Modifier else Modifier.statusBarsPadding())
         ) {
-            TopSearchHeader(
-                query = query,
-                onQueryChange = {
-                    query = it
-                    if (it.isBlank()) searchResults = null
-                },
-                onSearch = {
-                    if (query.isNotBlank()) {
-                        navTab = 0
-                        scope.launch {
-                            feedLoading = true
-                            searchResults = innerTube.searchMusic(query, 25)
-                            feedLoading = false
-                        }
-                    }
-                },
+            if (!isFullBleedDetail) OpusTopBar(
+                title = topTitle,
                 ytLinked = lib.settings.ytCookies.isNotBlank(),
                 themeMode = lib.settings.themeMode,
+                onCreatePlaylist = { showNewPlaylistDialog = true },
                 onToggleTheme = {
                     val next = (lib.settings.themeMode + 1) % 4
                     store.updateSettings { it.copy(themeMode = next) }
                     val name = when (next) {
                         1 -> "Light"
                         2 -> "Baby Pink"
-                        3 -> "Christmas"
+                        3 -> "AMOLED"
                         else -> "Dark"
                     }
                     player.showToast("Theme: $name")
                 },
-                onLinkYouTube = { showYtLogin = true }
+                onLinkYouTube = {
+                    if (lib.settings.ytCookies.isNotBlank()) {
+                        player.showToast("YouTube Music already linked (manage in Settings)")
+                    } else {
+                        showYtLogin = true
+                    }
+                },
+                onGoHome = {
+                    openedPlaylistId = null
+                    openedCollection = null
+                    navTab = 0
+                },
+                onOpenListenTogether = { listenTogetherOpen = true },
+                listenTogetherConnected = roomState.inRoom,
+                profileAvatarPath = lib.settings.profileAvatarPath
             )
 
             val bottomPad = if (ui.currentTrack != null) 168.dp else 98.dp
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                val activeCollection = openedCollection
                 val activePl = openedPlaylistId?.let { pid -> lib.playlists.find { it.id == pid } }
-                if (activePl != null) {
+                if (activeCollection != null) {
+                    BrowseCollectionContent(
+                        item = activeCollection,
+                        tracks = collectionTracks,
+                        loading = collectionLoading,
+                        currentTrackId = ui.currentTrack?.id,
+                        themeMode = lib.settings.themeMode,
+                        onBack = { openedCollection = null },
+                        onPlayList = { list, idx -> player.playList(list, idx) },
+                        onShufflePlay = { list ->
+                            if (!player.ui.value.shuffle) player.toggleShuffle()
+                            player.playList(list, list.indices.random())
+                        },
+                        onSaveAsPlaylist = { name, tracks ->
+                            store.createPlaylistWithTracks(name, tracks)
+                            player.showToast("Saved '$name' to Library")
+                        },
+                        bottomPadding = bottomPad
+                    )
+                } else if (activePl != null) {
                     PlaylistDetailContent(
                         playlist = activePl,
                         currentTrackId = ui.currentTrack?.id,
@@ -295,34 +437,57 @@ private fun OpusMobileApp(
                     )
                 } else when (navTab) {
                     0 -> HomeFeedContent(
-                        quickPicks = quickPicks,
-                        searchResults = searchResults,
+                        moods = homeFeed.moods,
+                        selectedMood = selectedMood,
+                        onSelectMood = { mood -> loadHomeFeed(mood) },
+                        jumpBackIn = jumpBackIn,
+                        quickPicks = homeFeed.quickPicks,
+                        shelves = homeFeed.shelves,
                         loading = feedLoading,
                         playlists = lib.playlists,
                         currentTrackId = ui.currentTrack?.id,
                         onPlayList = { list, idx -> player.playList(list, idx) },
                         onOpenPlaylist = { pl -> openedPlaylistId = pl.id },
-                        onRefreshQuickPicks = { loadQuickPicks() },
+                        onOpenCollection = { item -> openBrowseCollection(item) },
+                        onRefreshQuickPicks = { loadHomeFeed(selectedMood) },
                         onPlayRadio = { t -> player.playRadio(t) },
                         themeMode = lib.settings.themeMode,
                         bottomPadding = bottomPad
                     )
-                    1 -> ExploreContent(
-                        onPickMood = { q ->
-                            query = q
-                            navTab = 0
-                            scope.launch {
-                                feedLoading = true
-                                searchResults = innerTube.searchMusic(q, 25)
-                                feedLoading = false
-                            }
+                    1 -> SearchScreen(
+                        searchEngine = searchEngine,
+                        cookies = lib.settings.ytCookies,
+                        recentSearches = lib.recentSearches,
+                        currentTrackId = ui.currentTrack?.id,
+                        themeMode = lib.settings.themeMode,
+                        onAddRecentSearch = { store.addRecentSearch(it) },
+                        onRemoveRecentSearch = { store.removeRecentSearch(it) },
+                        onClearRecentSearches = { store.clearRecentSearches() },
+                        onPlayList = { list, idx -> player.playList(list, idx) },
+                        onPlayRadio = { t -> player.playRadio(t) },
+                        onOpenCollection = { item -> openBrowseCollection(item) },
+                        bottomPadding = bottomPad
+                    )
+                    2 -> LibraryContent(
+                        lib = lib,
+                        currentTrackId = ui.currentTrack?.id,
+                        onPlayList = { list, idx -> player.playList(list, idx) },
+                        onOpenPlaylist = { pl -> openedPlaylistId = pl.id },
+                        onCreatePlaylist = { showNewPlaylistDialog = true },
+                        onImportSpotify = {
+                            spotifyUrl = ""
+                            spotifyStatus = ""
+                            spotifyProgress = 0f
+                            showSpotifyDialog = true
                         },
+                        onOpenListenTogether = { listenTogetherOpen = true },
+                        onBucketOpenChange = { libraryBucketOpen = it },
                         bottomPadding = bottomPad
                     )
                     3 -> SettingsContent(
                         lib = lib,
-                        versionName = BuildConfig.VERSION_NAME,
-                        versionCode = BuildConfig.VERSION_CODE,
+                        versionName = OpusApp.VERSION_NAME,
+                        versionCode = OpusApp.VERSION_CODE,
                         checkingUpdate = checkingUpdate,
                         updateMessage = updateMessage,
                         installAllowed = appUpdater.canInstallPackages(appContext),
@@ -330,6 +495,12 @@ private fun OpusMobileApp(
                         onOpenInstallPermission = { appUpdater.openInstallPermissionSettings(appContext) },
                         onSetTheme = { mode ->
                             store.updateSettings { it.copy(themeMode = mode) }
+                        },
+                        onPickProfileAvatar = { avatarPicker.launch("image/*") },
+                        onResetProfileAvatar = {
+                            appContext.filesDir.listFiles()?.filter { it.name.startsWith("profile_avatar_") }?.forEach { it.delete() }
+                            store.updateSettings { it.copy(profileAvatarPath = "") }
+                            player.showToast("Reset to Opus logo")
                         },
                         onUpdateSettings = { transform -> store.updateSettings(transform) },
                         onLinkYouTube = { showYtLogin = true },
@@ -347,25 +518,11 @@ private fun OpusMobileApp(
                         },
                         bottomPadding = bottomPad
                     )
-                    2 -> LibraryContent(
-                        lib = lib,
-                        currentTrackId = ui.currentTrack?.id,
-                        onPlayList = { list, idx -> player.playList(list, idx) },
-                        onOpenPlaylist = { pl -> openedPlaylistId = pl.id },
-                        onCreatePlaylist = { showNewPlaylistDialog = true },
-                        onImportSpotify = {
-                            spotifyUrl = ""
-                            spotifyStatus = ""
-                            spotifyProgress = 0f
-                            showSpotifyDialog = true
-                        },
-                        bottomPadding = bottomPad
-                    )
                 }
             }
         }
 
-        // Bottom floating Liquid Glass Mini-Player + Floating Liquid Glass Navigation Dock
+        // Bottom floating Liquid Glass Mini-Player + Spotify-style Floating Navigation Dock
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -379,7 +536,19 @@ private fun OpusMobileApp(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(18.dp), alphaBoost = 1.05f)
+                        .simpmusicLiquidGlass(
+                            backdrop = liquidBackdrop,
+                            hazeState = hazeState,
+                            hazeStyle = frostedGlassStyle,
+                            shape = RoundedCornerShape(22.dp),
+                            enabled = lgEnabled,
+                            tintAmount = lgTint,
+                            isCircular = false,
+                            blurDp = 6f,
+                            refractionHeightDp = 14f,
+                            refractionAmountDp = 26f
+                        )
+                        .clip(RoundedCornerShape(22.dp))
                         .clickable { nowPlayingOpen = true }
                 ) {
                     Row(
@@ -408,48 +577,125 @@ private fun OpusMobileApp(
                             Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = colors.text)
                         }
                     }
-                    // Glowing crimson progress hairline along the bottom of the mini-player
                     Box(Modifier.fillMaxWidth().height(2.5.dp).background(colors.glassRim)) {
                         Box(Modifier.fillMaxWidth(prog).fillMaxHeight().background(colors.accent))
                     }
                 }
             }
 
-            // Floating Liquid Glass Bottom Navigation Dock
+            // SimpMusic-style Floating Liquid Glass Tab Capsule + Separate Circular Liquid Glass Search FAB
             Row(
-                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .liquidGlass(RoundedCornerShape(999.dp), alphaBoost = 1.08f)
-                    .padding(horizontal = 8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                listOf(
+                val dockTabs = listOf(
                     Triple(0, "Home", Icons.Rounded.Home),
-                    Triple(1, "Explore", Icons.Rounded.Explore),
                     Triple(2, "Library", Icons.Rounded.LibraryMusic),
                     Triple(3, "Settings", Icons.Rounded.Settings)
-                ).forEach { (idx, label, icon) ->
-                    val sel = navTab == idx
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (sel) colors.glassTop else Color.Transparent)
-                            .clickable {
-                                openedPlaylistId = null
-                                navTab = idx
-                                if (idx == 0) {
-                                    searchResults = null
-                                    query = ""
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Icon(icon, contentDescription = label, tint = if (sel) colors.accent else colors.muted, modifier = Modifier.size(21.dp))
-                        Text(label, color = if (sel) colors.accent else colors.muted, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                )
+                val activeDockPos = dockTabs.indexOfFirst { it.first == navTab }
+                BoxWithConstraints(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(60.dp)
+                        .simpmusicLiquidGlass(
+                            backdrop = liquidBackdrop,
+                            hazeState = hazeState,
+                            hazeStyle = frostedGlassStyle,
+                            shape = RoundedCornerShape(999.dp),
+                            enabled = lgEnabled,
+                            tintAmount = lgTint,
+                            isCircular = false,
+                            blurDp = 5f,
+                            refractionHeightDp = 16f,
+                            refractionAmountDp = 28f
+                        )
+                        .padding(4.dp)
+                ) {
+                    val slotWidth = maxWidth / dockTabs.size
+                    if (activeDockPos >= 0) {
+                        val targetX = slotWidth * activeDockPos
+                        val indicatorOffset by animateDpAsState(
+                            targetValue = targetX,
+                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f),
+                            label = "liquid_tab_pill"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .offset(x = indicatorOffset)
+                                .width(slotWidth)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.accent.copy(alpha = 0.20f))
+                                .border(0.75.dp, colors.accent.copy(alpha = 0.30f), RoundedCornerShape(999.dp))
+                        )
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        dockTabs.forEach { (idx, label, icon) ->
+                            val sel = navTab == idx
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        openedPlaylistId = null
+                                        openedCollection = null
+                                        navTab = idx
+                                    }
+                            ) {
+                                Icon(icon, contentDescription = label, tint = if (sel) colors.accent else colors.muted, modifier = Modifier.size(21.dp))
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = label,
+                                    color = if (sel) colors.accent else colors.muted,
+                                    fontSize = 11.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
+                    }
+                }
+                val searchSel = navTab == 1
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .simpmusicLiquidGlass(
+                            backdrop = liquidBackdrop,
+                            hazeState = hazeState,
+                            hazeStyle = frostedGlassStyle,
+                            shape = CircleShape,
+                            enabled = lgEnabled,
+                            tintAmount = lgTint,
+                            isCircular = true,
+                            blurDp = 5f,
+                            refractionHeightDp = 14f,
+                            refractionAmountDp = 24f
+                        )
+                        .clip(CircleShape)
+                        .background(if (searchSel) colors.accent.copy(alpha = 0.22f) else Color.Transparent, CircleShape)
+                        .clickable {
+                            openedPlaylistId = null
+                            openedCollection = null
+                            navTab = 1
+                        }
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = "Search",
+                        tint = if (searchSel) colors.accent else colors.text,
+                        modifier = Modifier.size(25.dp)
+                    )
                 }
             }
         }
@@ -465,8 +711,56 @@ private fun OpusMobileApp(
                 lib = lib,
                 player = player,
                 onClose = { nowPlayingOpen = false },
-                onOpenSavePlaylist = { showSaveToPlaylistDialog = true }
+                onOpenSavePlaylist = { showSaveToPlaylistDialog = true },
+                onOpenListenTogether = { listenTogetherOpen = true },
+                listenTogetherConnected = roomState.inRoom,
+                onCyclePlayerStyle = {
+                    val next = (lib.settings.playerStyle + 1) % 3
+                    store.updateSettings { it.copy(playerStyle = next) }
+                    val styleName = when (next) {
+                        1 -> "M3 Expressive"
+                        2 -> "Blur Glass"
+                        else -> "Classic"
+                    }
+                    player.showToast("Player UI: $styleName")
+                }
             )
+        }
+
+        // Listen Together Full-Screen Overlay
+        AnimatedVisibility(
+            visible = listenTogetherOpen,
+            enter = slideInVertically(tween(320)) { it / 2 } + fadeIn(tween(260)),
+            exit = slideOutVertically(tween(260)) { it / 2 } + fadeOut(tween(220))
+        ) {
+            ListenTogetherScreen(
+                state = roomState,
+                savedUsername = lib.settings.listenTogetherName,
+                savedServerUrl = lib.settings.listenTogetherServer,
+                onCreateRoom = { name, url ->
+                    store.updateSettings { it.copy(listenTogetherName = name, listenTogetherServer = url) }
+                    listenTogether.createRoom(name, url)
+                },
+                onJoinRoom = { code, name, url ->
+                    store.updateSettings { it.copy(listenTogetherName = name, listenTogetherServer = url) }
+                    listenTogether.joinRoom(code, name, url)
+                },
+                onLeaveRoom = { listenTogether.leaveRoom() },
+                onSaveSettings = { name, url ->
+                    store.updateSettings { it.copy(listenTogetherName = name, listenTogetherServer = url) }
+                },
+                onShowToast = { player.showToast(it) },
+                onBack = { listenTogetherOpen = false }
+            )
+        }
+
+        // Minimalistic Off-Black Gradient OPUS Startup Splash
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(420))
+        ) {
+            OpusStartupSplash(onFinished = { showSplash = false })
         }
 
         // Toast pill
@@ -476,7 +770,18 @@ private fun OpusMobileApp(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 12.dp)
-                    .liquidGlass(RoundedCornerShape(999.dp), alphaBoost = 1.2f)
+                    .simpmusicLiquidGlass(
+                        backdrop = liquidBackdrop,
+                        hazeState = hazeState,
+                        hazeStyle = frostedGlassStyle,
+                        shape = RoundedCornerShape(999.dp),
+                        enabled = lgEnabled,
+                        tintAmount = (lgTint + 0.15f).coerceAtMost(1f),
+                        isCircular = false,
+                        blurDp = 8f,
+                        refractionHeightDp = 10f,
+                        refractionAmountDp = 18f
+                    )
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(msg, color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -703,59 +1008,45 @@ private fun OpusMobileApp(
 }
 
 @Composable
-private fun ChristmasBackdrop() {
-    val transition = rememberInfiniteTransition(label = "christmasSnow")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "snowProgress"
-    )
-    // Deterministic snowflake seeds (xFrac, yOffset, radiusDp, speedMult, alpha)
-    val flakes = remember {
-        List(28) { i ->
-            val h1 = ((i * 73 + 19) % 100) / 100f
-            val h2 = ((i * 41 + 7) % 100) / 100f
-            val r = 1.6f + (i % 4) * 0.85f
-            val spd = 1f + (i % 3) * 0.5f
-            val a = 0.22f + (i % 5) * 0.09f
-            floatArrayOf(h1, h2, r, spd, a)
+private fun OpusStartupSplash(onFinished: () -> Unit) {
+    val alphaAnim = remember { Animatable(0f) }
+    val scaleAnim = remember { Animatable(0.93f) }
+    val spacingAnim = remember { Animatable(6f) }
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.coroutineScope {
+            launch { alphaAnim.animateTo(1f, tween(520, easing = FastOutSlowInEasing)) }
+            launch { scaleAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
+            launch { spacingAnim.animateTo(14f, tween(680, easing = FastOutSlowInEasing)) }
         }
+        kotlinx.coroutines.delay(480L)
+        onFinished()
     }
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        // Subtle festive bokeh glow: warm crimson top-left + champagne gold top-right
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x2EE63946), Color.Transparent),
-                center = Offset(size.width * 0.14f, size.height * 0.10f),
-                radius = size.width * 0.72f
-            ),
-            radius = size.width * 0.72f,
-            center = Offset(size.width * 0.14f, size.height * 0.10f)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x26FFD166), Color.Transparent),
-                center = Offset(size.width * 0.88f, size.height * 0.18f),
-                radius = size.width * 0.65f
-            ),
-            radius = size.width * 0.65f,
-            center = Offset(size.width * 0.88f, size.height * 0.18f)
-        )
-        // Gentle drifting snow
-        for (f in flakes) {
-            val yFrac = (f[1] + progress * f[3]) % 1f
-            val drift = kotlin.math.sin((yFrac * 6.283185f) + f[0] * 12f) * 18f
-            val x = (f[0] * size.width + drift).coerceIn(0f, size.width)
-            val y = yFrac * size.height
-            drawCircle(
-                color = Color.White.copy(alpha = f[4]),
-                radius = f[2] * density,
-                center = Offset(x, y)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF17171C),
+                        Color(0xFF0E0E12),
+                        Color(0xFF09090B)
+                    )
+                )
             )
-        }
+    ) {
+        Text(
+            text = "OPUS",
+            color = Color(0xFFF2F2F5).copy(alpha = alphaAnim.value),
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Light,
+            letterSpacing = spacingAnim.value.sp,
+            modifier = Modifier.graphicsLayer {
+                scaleX = scaleAnim.value
+                scaleY = scaleAnim.value
+            }
+        )
     }
 }

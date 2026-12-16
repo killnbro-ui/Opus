@@ -3,26 +3,34 @@ package com.opus.music.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opus.music.model.LyricLine
 import com.opus.music.ui.theme.LocalOpusColors
+import com.opus.music.ui.theme.liquidGlass
 
 @Composable
 fun LyricsView(
@@ -31,81 +39,235 @@ fun LyricsView(
     loading: Boolean,
     enabled: Boolean,
     onSeek: (Long) -> Unit,
+    onShareLines: ((List<String>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalOpusColors.current
-    if (!enabled) {
-        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Lyrics are turned off", color = colors.muted, fontSize = 15.sp)
-        }
-        return
-    }
-    if (loading) {
-        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                Text("Finding synced lyrics…", color = colors.muted, fontSize = 14.sp)
-            }
-        }
-        return
-    }
-    if (lines.isEmpty()) {
-        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No lyrics found for this track.", color = colors.muted, fontSize = 15.sp)
-        }
-        return
-    }
-
-    val activeIdx = lines.indexOfLast { it.timeMs <= positionMs + 150L }
     val listState = rememberLazyListState()
+    var selectMode by remember(lines) { mutableStateOf(false) }
+    var selectedIndices by remember(lines) { mutableStateOf(setOf<Int>()) }
+    // Per-track live sync offset (ms): lets users nudge intro differences (-0.5s / +0.5s)
+    var syncOffsetMs by remember(lines) { mutableLongStateOf(0L) }
 
-    LaunchedEffect(activeIdx) {
-        if (activeIdx >= 0) {
-            val target = (activeIdx - 2).coerceAtLeast(0)
-            listState.animateScrollToItem(target)
+    val adjustedPos = (positionMs + syncOffsetMs).coerceAtLeast(0L)
+
+    val activeIndex = remember(lines, adjustedPos) {
+        if (lines.isEmpty()) -1
+        else {
+            var idx = -1
+            for (i in lines.indices) {
+                if (lines[i].timeMs <= adjustedPos + 80L) idx = i else break
+            }
+            idx
         }
     }
 
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(top = 24.dp, bottom = 120.dp, start = 8.dp, end = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        itemsIndexed(lines) { idx, line ->
-            val isActive = idx == activeIdx
-            val isPast = idx < activeIdx
-            val textColor by animateColorAsState(
-                targetValue = when {
-                    isActive -> colors.text
-                    isPast -> colors.muted.copy(alpha = 0.58f)
-                    else -> colors.muted.copy(alpha = 0.40f)
-                },
-                animationSpec = tween(420),
-                label = "lyrColor"
+    LaunchedEffect(activeIndex, selectMode) {
+        if (!selectMode && activeIndex >= 0 && activeIndex < lines.size) {
+            try {
+                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+            } catch (_: Exception) {}
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        when {
+            !enabled -> Text("Lyrics disabled in Settings", color = colors.muted, fontSize = 14.sp)
+            loading -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("Fetching lyrics…", color = colors.muted, fontSize = 13.sp)
+            }
+            lines.isEmpty() -> Text(
+                "No lyrics found for this track",
+                color = colors.muted,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center
             )
-            val scale by animateFloatAsState(
-                targetValue = if (isActive) 1.04f else 1.0f,
-                animationSpec = tween(420),
-                label = "lyrScale"
-            )
-            Text(
-                text = line.text,
-                color = textColor,
-                fontSize = 21.sp,
-                fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                lineHeight = 30.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onSeek(line.timeMs) }
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+            else -> Column(modifier = Modifier.fillMaxSize()) {
+                // Top Toolbar: Sync Offset (-0.5s / 0.0s / +0.5s) + Share Lyrics
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                ) {
+                    if (selectMode) {
+                        Text(
+                            text = "Select up to 4 lines (${selectedIndices.size}/4)",
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .liquidGlass(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        selectMode = false
+                                        selectedIndices = emptySet()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = colors.text, modifier = Modifier.size(16.dp))
+                            }
+                            if (selectedIndices.isNotEmpty() && onShareLines != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.accent)
+                                        .clickable {
+                                            val chosen = selectedIndices.sorted().mapNotNull { lines.getOrNull(it)?.text }
+                                            selectMode = false
+                                            selectedIndices = emptySet()
+                                            if (chosen.isNotEmpty()) onShareLines(chosen)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Text("Share", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        // Sync Delay Adjuster Pill
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .liquidGlass(RoundedCornerShape(999.dp))
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "-0.5s",
+                                color = colors.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { syncOffsetMs -= 500L }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            val secLabel = if (syncOffsetMs == 0L) "Sync" else {
+                                val sign = if (syncOffsetMs > 0) "+" else ""
+                                "$sign%.1fs".format(syncOffsetMs / 1000.0)
+                            }
+                            Text(
+                                text = secLabel,
+                                color = if (syncOffsetMs != 0L) colors.accent else colors.muted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { syncOffsetMs = 0L }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                text = "+0.5s",
+                                color = colors.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { syncOffsetMs += 500L }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        if (onShareLines != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .liquidGlass(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        selectMode = true
+                                        val seed = if (activeIndex in lines.indices) activeIndex else 0
+                                        selectedIndices = setOf(seed)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.text, modifier = Modifier.size(14.dp))
+                                Text("Share lyrics", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
-            )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(vertical = 24.dp, horizontal = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    itemsIndexed(lines) { index, line ->
+                        val isActive = index == activeIndex
+                        val isSelected = selectedIndices.contains(index)
+                        val isPast = activeIndex >= 0 && index < activeIndex
+                        val targetColor = when {
+                            selectMode && isSelected -> colors.text
+                            selectMode -> colors.muted.copy(alpha = 0.55f)
+                            isActive -> colors.text
+                            isPast -> colors.muted.copy(alpha = 0.45f)
+                            else -> colors.muted.copy(alpha = 0.72f)
+                        }
+                        val color by animateColorAsState(targetColor, tween(180), label = "lyricColor")
+                        val scale by animateFloatAsState(
+                            targetValue = if (!selectMode && isActive) 1.04f else 1f,
+                            animationSpec = tween(180),
+                            label = "lyricScale"
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .then(
+                                    if (selectMode && isSelected) {
+                                        Modifier
+                                            .background(colors.accent.copy(alpha = 0.22f))
+                                            .border(1.5.dp, colors.accent, RoundedCornerShape(14.dp))
+                                    } else Modifier
+                                )
+                                .clickable {
+                                    if (selectMode) {
+                                        selectedIndices = if (isSelected) {
+                                            selectedIndices - index
+                                        } else if (selectedIndices.size < 4) {
+                                            selectedIndices + index
+                                        } else {
+                                            selectedIndices
+                                        }
+                                    } else if (line.timeMs > 0L) {
+                                        onSeek((line.timeMs - syncOffsetMs).coerceAtLeast(0L))
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = line.text,
+                                color = color,
+                                fontSize = if (!selectMode && isActive) 22.sp else 18.sp,
+                                fontWeight = if (isActive || isSelected) FontWeight.Bold else FontWeight.Medium,
+                                lineHeight = if (!selectMode && isActive) 29.sp else 25.sp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .graphicsLayer {
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                            )
+                            if (selectMode && isSelected) {
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
