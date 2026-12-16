@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import android.media.AudioManager
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
@@ -24,8 +25,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -78,6 +82,13 @@ import com.opus.music.player.PlayerController
 import com.opus.music.player.PlayerUiState
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.liquidGlass
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.opus.music.ui.components.simpmusicLiquidGlass
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
@@ -99,6 +110,8 @@ fun NowPlayingSheet(
     val settings = lib.settings
     var activeTab by remember { mutableIntStateOf(0) } // 0=Player, 1=Lyrics, 2=Up Next
     var shareLyricsLines by remember { mutableStateOf<List<String>?>(null) }
+    var fullScreenLyrics by remember { mutableStateOf(false) }
+    BackHandler(enabled = fullScreenLyrics) { fullScreenLyrics = false }
 
     val liked = lib.liked.any { it.id == track.id }
     val downloaded = lib.downloads.any { it.id == track.id }
@@ -167,6 +180,21 @@ fun NowPlayingSheet(
                 listenTogetherConnected = listenTogetherConnected,
                 onCyclePlayerStyle = onCyclePlayerStyle,
                 onShareTrack = onShareTrack,
+                onShareLyrics = { lines -> shareLyricsLines = lines },
+                onEnterFullScreenLyrics = { fullScreenLyrics = true }
+            )
+        }
+
+        // Full-Screen Lyrics Mode Overlay
+        if (fullScreenLyrics) {
+            FullScreenLyricsOverlay(
+                track = track,
+                ui = ui,
+                lyricsEnabled = settings.lyricsEnabled,
+                glow1 = glow1,
+                glow2 = glow2,
+                player = player,
+                onExit = { fullScreenLyrics = false },
                 onShareLyrics = { lines -> shareLyricsLines = lines }
             )
         }
@@ -304,6 +332,7 @@ private fun Material3ExpressivePlayer(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
+                var moreMenuOpen by remember { mutableStateOf(false) }
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = track.title,
@@ -311,7 +340,11 @@ private fun Material3ExpressivePlayer(
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 1800,
+                            initialDelayMillis = 1200
+                        )
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -326,40 +359,7 @@ private fun Material3ExpressivePlayer(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(surfaceBtn)
-                        .clickable(onClick = onCyclePlayerStyle)
-                ) {
-                    Icon(Icons.Rounded.Style, contentDescription = "Switch player UI", tint = pillAccent, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
                         .size(40.dp)
-                        .clip(CircleShape)
-                        .background(surfaceBtn)
-                        .clickable { onShareTrack(track) }
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share link", tint = Color.White, modifier = Modifier.size(19.dp))
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(surfaceBtn)
-                        .clickable(onClick = onOpenSavePlaylist)
-                ) {
-                    Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(21.dp))
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(42.dp)
                         .clip(CircleShape)
                         .background(surfaceBtn)
                         .clickable { player.store.toggleLike(track) }
@@ -368,8 +368,51 @@ private fun Material3ExpressivePlayer(
                         if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = "Favorite",
                         tint = if (liked) pillAccent else Color.White,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(surfaceBtn)
+                            .clickable { moreMenuOpen = true }
+                    ) {
+                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(21.dp))
+                    }
+                    DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
+                            onClick = { moreMenuOpen = false; onOpenSavePlaylist() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (downloaded) "Downloaded" else "Download offline") },
+                            leadingIcon = { Icon(if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download, contentDescription = null) },
+                            onClick = { moreMenuOpen = false; player.downloadTrack(track) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share link") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                            onClick = { moreMenuOpen = false; onShareTrack(track) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Switch player UI") },
+                            leadingIcon = { Icon(Icons.Rounded.Style, contentDescription = null) },
+                            onClick = { moreMenuOpen = false; onCyclePlayerStyle() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Start radio") },
+                            leadingIcon = { Icon(Icons.Rounded.Radio, contentDescription = null) },
+                            onClick = { moreMenuOpen = false; player.playRadio(track) }
+                        )
+                    }
                 }
             }
 
@@ -811,6 +854,7 @@ private fun BlurLiquidGlassPlayer(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
+                var blurMoreOpen by remember { mutableStateOf(false) }
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = track.title,
@@ -818,7 +862,11 @@ private fun BlurLiquidGlassPlayer(
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 1800,
+                            initialDelayMillis = 1200
+                        )
                     )
                     Text(
                         text = track.channel,
@@ -828,21 +876,16 @@ private fun BlurLiquidGlassPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = onCyclePlayerStyle, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Style, contentDescription = "Switch player UI", tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(21.dp))
-                }
-                IconButton(onClick = onOpenSavePlaylist, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(23.dp))
-                }
-                IconButton(onClick = { player.store.toggleLike(track) }, modifier = Modifier.size(38.dp)) {
+                Spacer(Modifier.width(8.dp))
+                IconButton(onClick = { player.store.toggleLike(track) }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         if (liked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         contentDescription = "Favorite",
                         tint = if (liked) Color(0xFFFFD166) else Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(23.dp)
                     )
                 }
-                IconButton(onClick = { player.downloadTrack(track) }, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = { player.downloadTrack(track) }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                         contentDescription = "Download",
@@ -850,13 +893,40 @@ private fun BlurLiquidGlassPlayer(
                         modifier = Modifier.size(21.dp)
                     )
                 }
-                IconButton(onClick = { onShareTrack(track) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Rounded.Share,
-                        contentDescription = "Share link",
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(20.dp)
-                    )
+                Box {
+                    IconButton(onClick = { blurMoreOpen = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "More options",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = blurMoreOpen,
+                        onDismissRequest = { blurMoreOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
+                            onClick = { blurMoreOpen = false; onOpenSavePlaylist() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share link") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                            onClick = { blurMoreOpen = false; onShareTrack(track) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Switch player UI") },
+                            leadingIcon = { Icon(Icons.Rounded.Style, contentDescription = null) },
+                            onClick = { blurMoreOpen = false; onCyclePlayerStyle() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Start radio") },
+                            leadingIcon = { Icon(Icons.Rounded.Radio, contentDescription = null) },
+                            onClick = { blurMoreOpen = false; player.playRadio(track) }
+                        )
+                    }
                 }
             }
 
@@ -1118,7 +1188,8 @@ private fun ClassicNowPlayingView(
     listenTogetherConnected: Boolean,
     onCyclePlayerStyle: () -> Unit,
     onShareTrack: (Track) -> Unit,
-    onShareLyrics: (List<String>) -> Unit
+    onShareLyrics: (List<String>) -> Unit,
+    onEnterFullScreenLyrics: () -> Unit = {}
 ) {
     val colors = LocalOpusColors.current
     val settings = lib.settings
@@ -1271,7 +1342,11 @@ private fun ClassicNowPlayingView(
                                     fontSize = 21.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        repeatDelayMillis = 1800,
+                                        initialDelayMillis = 1200
+                                    )
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -1284,8 +1359,9 @@ private fun ClassicNowPlayingView(
                             }
 
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
                                 GlassPillButton(
                                     icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -1332,8 +1408,27 @@ private fun ClassicNowPlayingView(
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(track.title, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        track.title,
+                                        color = colors.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.basicMarquee(
+                                            iterations = Int.MAX_VALUE,
+                                            repeatDelayMillis = 1800,
+                                            initialDelayMillis = 1200
+                                        )
+                                    )
                                     Text(track.channel, color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = onEnterFullScreenLyrics, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Fullscreen,
+                                        contentDescription = "Full-screen lyrics",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
                             LyricsView(
@@ -1554,14 +1649,14 @@ private fun GlassPillButton(
     val colors = LocalOpusColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
             .liquidGlass(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 11.dp, vertical = 8.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = if (highlighted) colors.accent else colors.text, modifier = Modifier.size(17.dp))
-        Text(label, color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, contentDescription = label, tint = if (highlighted) colors.accent else colors.text, modifier = Modifier.size(16.dp))
+        Text(label, color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
     }
 }
 
@@ -1828,6 +1923,222 @@ private fun ArtworkSwipeContainer(
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(38.dp)
+                )
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun FullScreenLyricsOverlay(
+    track: Track,
+    ui: PlayerUiState,
+    lyricsEnabled: Boolean,
+    glow1: Color,
+    glow2: Color,
+    player: PlayerController,
+    onExit: () -> Unit,
+    onShareLyrics: (List<String>) -> Unit
+) {
+    val colors = LocalOpusColors.current
+    val baseBg = if (colors.isDark) Color(0xFF0A0A0F) else colors.bg
+    val fsBackdrop = rememberLayerBackdrop()
+    val fsHazeState = remember { HazeState() }
+    val fsHazeStyle = remember(colors.isDark) {
+        HazeStyle(
+            backgroundColor = Color.Transparent,
+            tint = HazeTint(if (colors.isDark) Color(0x280A0C14) else Color(0x45FFFFFF)),
+            blurRadius = 22.dp,
+            noiseFactor = 0.06f
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(baseBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        // Live backdrop + haze layer (refracted by the Liquid Glass lyric lens, header, and transport pill)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(fsBackdrop)
+                .haze(state = fsHazeState)
+        ) {
+            if (track.thumbnail.isNotBlank()) {
+                AsyncImage(
+                    model = InnerTubeClient.upgradeThumbUrl(track.thumbnail, track.id),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Modifier.blur(36.dp, BlurredEdgeTreatment.Rectangle)
+                            } else Modifier
+                        )
+                        .graphicsLayer { alpha = if (colors.isDark) 0.48f else 0.24f }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                lerp(baseBg, glow1, 0.34f).copy(alpha = 0.64f),
+                                lerp(baseBg, glow2, 0.22f).copy(alpha = 0.56f),
+                                lerp(baseBg, glow1, 0.26f).copy(alpha = 0.82f)
+                            )
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            // Compact Liquid Glass Header: artwork + marquee title + Exit Full Screen
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .simpmusicLiquidGlass(
+                        backdrop = fsBackdrop,
+                        hazeState = fsHazeState,
+                        hazeStyle = fsHazeStyle,
+                        shape = RoundedCornerShape(20.dp),
+                        enabled = true,
+                        tintAmount = 0.22f,
+                        blurDp = 8f,
+                        refractionHeightDp = 14f,
+                        refractionAmountDp = 24f
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                AsyncImage(
+                    model = InnerTubeClient.upgradeThumbUrl(track.thumbnail, track.id),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp))
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = colors.text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 1800,
+                            initialDelayMillis = 1200
+                        )
+                    )
+                    Text(
+                        text = track.channel,
+                        color = colors.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onExit, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Rounded.FullscreenExit,
+                        contentDescription = "Exit full-screen lyrics",
+                        tint = colors.text,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Full-height synced lyrics canvas with Liquid Glass + Haze active line lens
+            LyricsView(
+                lines = ui.lyricsLines,
+                positionMs = ui.positionMs,
+                loading = ui.lyricsLoading,
+                enabled = lyricsEnabled,
+                onSeek = { player.seekTo(it) },
+                onShareLines = onShareLyrics,
+                fullScreen = true,
+                glassBackdrop = fsBackdrop,
+                glassHazeState = fsHazeState,
+                glassHazeStyle = fsHazeStyle,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // Minimal floating Liquid Glass transport pill at bottom
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .simpmusicLiquidGlass(
+                        backdrop = fsBackdrop,
+                        hazeState = fsHazeState,
+                        hazeStyle = fsHazeStyle,
+                        shape = RoundedCornerShape(999.dp),
+                        enabled = true,
+                        tintAmount = 0.22f,
+                        blurDp = 8f,
+                        refractionHeightDp = 14f,
+                        refractionAmountDp = 24f
+                    )
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = InnerTubeClient.formatDuration(ui.positionMs / 1000L).ifEmpty { "0:00" },
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    IconButton(onClick = { player.playPrev() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = colors.text, modifier = Modifier.size(24.dp))
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(colors.accent)
+                            .clickable { player.togglePlayPause() }
+                    ) {
+                        Icon(
+                            if (ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            tint = if (colors.isDark) Color(0xFF0A0A0E) else Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(onClick = { player.playNext() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = colors.text, modifier = Modifier.size(24.dp))
+                    }
+                }
+                Text(
+                    text = InnerTubeClient.formatDuration(ui.durationMs / 1000L).ifEmpty { "0:00" },
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }

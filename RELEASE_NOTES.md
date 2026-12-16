@@ -4,6 +4,8 @@ A focused audio quality, offline library, and bug-fix release — removing the d
 
 ### Added
 - **Import Local Audio Files**: Import MP3, M4A, FLAC, Opus, OGG, or WAV files from device storage directly from **Library → Offline** or the **Downloaded** bucket. Automatically extracts ID3 title, artist, duration, and embedded cover art for seamless offline playback.
+- **Full-Screen Lyrics Mode**: Tap the fullscreen icon inside the Lyrics tab to expand synced lyrics across the entire screen with a blurred artwork backdrop and a compact floating transport pill (press Back or tap Exit to return).
+- **Scrolling Marquee Titles & Cleaner Now Playing Controls**: Long song titles now smoothly scroll across all 3 Now Playing styles; Blur Glass and M3 Expressive group extra actions (Add to playlist, Share link, Switch player UI, Start radio) into a clean `•••` popup menu so titles have room to breathe.
 - **Share YouTube Music Links**: Share any track's `https://music.youtube.com/watch?v=...` link via Android's native share sheet from **Now Playing** (Classic, M3 Expressive, and Blur Glass) or any track's `⋮` menu across Library, Playlists, Collections, and Search.
 
 ### Changed

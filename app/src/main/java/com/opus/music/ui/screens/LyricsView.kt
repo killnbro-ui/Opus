@@ -5,6 +5,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +41,10 @@ import androidx.compose.ui.unit.sp
 import com.opus.music.model.LyricLine
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.liquidGlass
+import com.kyant.backdrop.Backdrop
+import com.opus.music.ui.components.simpmusicLiquidGlass
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
 
 @Composable
 fun LyricsView(
@@ -47,6 +54,10 @@ fun LyricsView(
     enabled: Boolean,
     onSeek: (Long) -> Unit,
     onShareLines: ((List<String>) -> Unit)? = null,
+    fullScreen: Boolean = false,
+    glassBackdrop: Backdrop? = null,
+    glassHazeState: HazeState? = null,
+    glassHazeStyle: HazeStyle? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalOpusColors.current
@@ -218,8 +229,8 @@ fun LyricsView(
 
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(vertical = 24.dp, horizontal = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(vertical = if (fullScreen) 36.dp else 24.dp, horizontal = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (fullScreen) 20.dp else 14.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
                     itemsIndexed(lines) { index, line ->
@@ -256,14 +267,15 @@ fun LyricsView(
                         } else {
                             Modifier
                         }
+                        val showGlassLens = fullScreen && !selectMode && isActive
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
                                 .then(
                                     if (selectMode && isSelected) {
                                         Modifier
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(colors.accent.copy(alpha = 0.22f))
                                             .border(1.5.dp, colors.accent, RoundedCornerShape(14.dp))
                                     } else Modifier
@@ -281,23 +293,75 @@ fun LyricsView(
                                         onSeek((line.timeMs - syncOffsetMs).coerceAtLeast(0L))
                                     }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(
+                                    horizontal = if (fullScreen) 12.dp else 10.dp,
+                                    vertical = if (showGlassLens) 10.dp else 6.dp
+                                )
                         ) {
-                            Text(
-                                text = line.text,
-                                color = color,
-                                fontSize = if (!selectMode && isActive) 22.sp else 18.sp,
-                                fontWeight = if (isActive || isSelected) FontWeight.Bold else FontWeight.Medium,
-                                lineHeight = if (!selectMode && isActive) 29.sp else 25.sp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .then(blurModifier)
-                                    .graphicsLayer {
-                                        transformOrigin = TransformOrigin(0f, 0.5f)
-                                        scaleX = scale
-                                        scaleY = scale
+                            val activeSize = if (fullScreen) 30.sp else 22.sp
+                            val inactiveSize = if (fullScreen) 23.sp else 18.sp
+                            val activeLH = if (fullScreen) 39.sp else 29.sp
+                            val inactiveLH = if (fullScreen) 31.sp else 25.sp
+                            val curFontSize = if (!selectMode && isActive) activeSize else inactiveSize
+                            val curLineHeight = if (!selectMode && isActive) activeLH else inactiveLH
+                            val curWeight = if (isActive || isSelected) FontWeight.Bold else FontWeight.Medium
+
+                            if (showGlassLens) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .graphicsLayer {
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                        }
+                                ) {
+                                    // Unbounded Gaussian haze bloom following the exact word silhouette (zero rectangular edges)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        Text(
+                                            text = line.text,
+                                            color = Color.White.copy(alpha = 0.42f),
+                                            fontSize = curFontSize,
+                                            fontWeight = curWeight,
+                                            lineHeight = curLineHeight,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .blur(14.dp, BlurredEdgeTreatment.Unbounded)
+                                        )
                                     }
-                            )
+                                    Text(
+                                        text = line.text,
+                                        color = Color.White,
+                                        fontSize = curFontSize,
+                                        fontWeight = curWeight,
+                                        lineHeight = curLineHeight,
+                                        style = TextStyle(
+                                            shadow = Shadow(
+                                                color = Color.White.copy(alpha = 0.32f),
+                                                offset = Offset(0f, 0f),
+                                                blurRadius = 24f
+                                            )
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = line.text,
+                                    color = color,
+                                    fontSize = curFontSize,
+                                    fontWeight = curWeight,
+                                    lineHeight = curLineHeight,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(blurModifier)
+                                        .graphicsLayer {
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                            scaleX = scale
+                                            scaleY = scale
+                                        }
+                                )
+                            }
                             if (selectMode && isSelected) {
                                 Spacer(Modifier.width(8.dp))
                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
