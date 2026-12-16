@@ -77,6 +77,7 @@ import com.opus.music.player.PlayerController
 import com.opus.music.player.PlayerUiState
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.liquidGlass
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -262,9 +263,11 @@ private fun Material3ExpressivePlayer(
                 trackId = track.id,
                 positionMs = ui.positionMs,
                 durationMs = ui.durationMs,
+                isPlaying = ui.isPlaying,
                 onNext = { player.playNext() },
                 onPrev = { player.playPrev() },
                 onSeek = { player.seekTo(it) },
+                onDoubleTap = { player.togglePlayPause() },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AsyncImage(
@@ -734,9 +737,11 @@ private fun BlurLiquidGlassPlayer(
             trackId = track.id,
             positionMs = ui.positionMs,
             durationMs = ui.durationMs,
+            isPlaying = ui.isPlaying,
             onNext = { blurSwipeDir = 1; player.playNext() },
             onPrev = { blurSwipeDir = -1; player.playPrev() },
             onSeek = { player.seekTo(it) },
+            onDoubleTap = { player.togglePlayPause() },
             onVerticalDragProgress = { dy -> blurDragY = dy },
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1200,9 +1205,11 @@ private fun ClassicNowPlayingView(
                                 trackId = track.id,
                                 positionMs = ui.positionMs,
                                 durationMs = ui.durationMs,
+                                isPlaying = ui.isPlaying,
                                 onNext = { player.playNext() },
                                 onPrev = { player.playPrev() },
                                 onSeek = { player.seekTo(it) },
+                                onDoubleTap = { player.togglePlayPause() },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp)
@@ -1562,9 +1569,11 @@ private fun ArtworkSwipeContainer(
     trackId: String,
     positionMs: Long,
     durationMs: Long,
+    isPlaying: Boolean = true,
     onNext: () -> Unit,
     onPrev: () -> Unit,
     onSeek: (Long) -> Unit,
+    onDoubleTap: (() -> Unit)? = null,
     onVerticalDragProgress: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {}
@@ -1590,9 +1599,45 @@ private fun ArtworkSwipeContainer(
     )
     val dragProgress = (kotlin.math.abs(animOffsetY) / 220f).coerceIn(0f, 1f)
 
+    var tapFeedbackToken by remember { mutableIntStateOf(0) }
+    var tapFeedbackWasPlaying by remember { mutableStateOf(isPlaying) }
+    var showTapBadge by remember { mutableStateOf(false) }
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestDoubleTap by rememberUpdatedState(onDoubleTap)
+
+    LaunchedEffect(tapFeedbackToken) {
+        if (tapFeedbackToken > 0) {
+            showTapBadge = true
+            delay(480L)
+            showTapBadge = false
+        }
+    }
+    val badgeAlpha by animateFloatAsState(
+        targetValue = if (showTapBadge) 1f else 0f,
+        animationSpec = tween(220),
+        label = "double_tap_badge_alpha"
+    )
+    val badgeScale by animateFloatAsState(
+        targetValue = if (showTapBadge) 1f else 0.78f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+        label = "double_tap_badge_scale"
+    )
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.pointerInput(trackId) {
+        modifier = modifier
+            .pointerInput(trackId) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        latestDoubleTap?.let { cb ->
+                            tapFeedbackWasPlaying = !latestIsPlaying
+                            tapFeedbackToken++
+                            cb()
+                        }
+                    }
+                )
+            }
+            .pointerInput(trackId) {
             detectDragGestures(
                 onDragStart = {
                     gestureAxis = 0
@@ -1720,6 +1765,28 @@ private fun ArtworkSwipeContainer(
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        if (badgeAlpha > 0.01f) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(72.dp)
+                    .graphicsLayer {
+                        alpha = badgeAlpha
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (tapFeedbackWasPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp)
                 )
             }
         }

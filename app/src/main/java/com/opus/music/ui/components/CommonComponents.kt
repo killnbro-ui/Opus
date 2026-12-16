@@ -192,6 +192,7 @@ fun TrackRow(
     isCurrent: Boolean,
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
+    onDeleteOffline: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val colors = LocalOpusColors.current
@@ -232,7 +233,7 @@ fun TrackRow(
             Text(track.durationStr, color = colors.muted, fontSize = 12.sp)
             Spacer(Modifier.width(6.dp))
         }
-        if (onPlayNext != null || onAddToQueue != null) {
+        if (onPlayNext != null || onAddToQueue != null || onDeleteOffline != null) {
             var menuExpanded by remember { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
@@ -259,6 +260,16 @@ fun TrackRow(
                             onClick = {
                                 menuExpanded = false
                                 onAddToQueue()
+                            }
+                        )
+                    }
+                    if (onDeleteOffline != null) {
+                        DropdownMenuItem(
+                            text = { Text("Delete download", color = Color(0xFFFF5C5C)) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFFF5C5C)) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteOffline()
                             }
                         )
                     }

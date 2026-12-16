@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -67,8 +69,20 @@ fun LyricsView(
         }
     }
 
+    // Only unblur when the USER actually drags with their finger — never during programmatic auto-scroll
+    val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+    var userScrolling by remember { mutableStateOf(false) }
+    LaunchedEffect(isUserDragging) {
+        if (isUserDragging) {
+            userScrolling = true
+        } else if (userScrolling) {
+            delay(1200L)
+            userScrolling = false
+        }
+    }
+
     LaunchedEffect(activeIndex, selectMode) {
-        if (!selectMode && activeIndex >= 0 && activeIndex < lines.size) {
+        if (!selectMode && !userScrolling && activeIndex >= 0 && activeIndex < lines.size) {
             try {
                 listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
             } catch (_: Exception) {}
@@ -213,7 +227,6 @@ fun LyricsView(
                         val isSelected = selectedIndices.contains(index)
                         val isPast = activeIndex >= 0 && index < activeIndex
                         val distance = if (activeIndex >= 0) kotlin.math.abs(index - activeIndex) else 0
-                        val userScrolling = listState.isScrollInProgress
 
                         val targetColor = when {
                             selectMode && isSelected -> colors.text

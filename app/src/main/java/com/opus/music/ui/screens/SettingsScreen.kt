@@ -420,11 +420,22 @@ fun SettingsContent(
             SettingsSection("Equalizer") {
                 SettingSwitchRow(
                     Icons.Rounded.Equalizer, "Built-in equalizer",
-                    "5-band graphic EQ + bass boost (works on all headphones)",
+                    run {
+                        val st = (androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.opus.music.OpusApp)?.dspStatus.orEmpty()
+                        if (settings.eqEnabled && st.isNotBlank()) st else "5-band DSP EQ + bass boost (works on all headphones)"
+                    },
                     settings.eqEnabled
                 ) { v -> onUpdateSettings { it.copy(eqEnabled = v) } }
 
                 if (settings.eqEnabled) {
+                    var localBands by remember(settings.eqBands) {
+                        mutableStateOf(List(5) { i -> settings.eqBands.getOrElse(i) { 0 } })
+                    }
+                    var localBass by remember(settings.bassBoostStrength) {
+                        mutableIntStateOf(settings.bassBoostStrength.coerceIn(0, 1000))
+                    }
+                    var lastCommitMs by remember { mutableLongStateOf(0L) }
+
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
@@ -445,6 +456,7 @@ fun SettingsContent(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (sel) colors.accent else colors.glassTop)
                                         .clickable {
+                                            localBands = presetBands
                                             onUpdateSettings {
                                                 it.copy(eqPreset = presetName, eqBands = presetBands)
                                             }
@@ -461,9 +473,9 @@ fun SettingsContent(
                             }
                         }
 
-                        // 5 Band Sliders
+                        // 5 Band Sliders (local state + throttled commit prevents recomposition storms)
                         AudioEffectsManager.BAND_LABELS.forEachIndexed { idx, freqLabel ->
-                            val mb = settings.eqBands.getOrElse(idx) { 0 }
+                            val mb = localBands.getOrElse(idx) { 0 }
                             val db = mb / 100f
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -474,10 +486,21 @@ fun SettingsContent(
                                 Slider(
                                     value = mb.toFloat(),
                                     onValueChange = { v ->
-                                        val updated = settings.eqBands.toMutableList()
+                                        val nextVal = v.roundToInt().coerceIn(-1200, 1200)
+                                        val updated = localBands.toMutableList()
                                         while (updated.size < 5) updated.add(0)
-                                        updated[idx] = v.roundToInt().coerceIn(-1200, 1200)
-                                        onUpdateSettings { it.copy(eqPreset = "Custom", eqBands = updated) }
+                                        updated[idx] = nextVal
+                                        localBands = updated
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastCommitMs >= 80L) {
+                                            lastCommitMs = now
+                                            val snap = updated.toList()
+                                            onUpdateSettings { it.copy(eqPreset = "Custom", eqBands = snap) }
+                                        }
+                                    },
+                                    onValueChangeFinished = {
+                                        val snap = localBands.toList()
+                                        onUpdateSettings { it.copy(eqPreset = "Custom", eqBands = snap) }
                                     },
                                     valueRange = -1200f..1200f,
                                     colors = SliderDefaults.colors(
@@ -505,9 +528,19 @@ fun SettingsContent(
                         ) {
                             Text("Bass", color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(42.dp))
                             Slider(
-                                value = settings.bassBoostStrength.toFloat(),
+                                value = localBass.toFloat(),
                                 onValueChange = { v ->
-                                    onUpdateSettings { it.copy(bassBoostStrength = v.roundToInt().coerceIn(0, 1000)) }
+                                    val nextBass = v.roundToInt().coerceIn(0, 1000)
+                                    localBass = nextBass
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastCommitMs >= 80L) {
+                                        lastCommitMs = now
+                                        onUpdateSettings { it.copy(bassBoostStrength = nextBass) }
+                                    }
+                                },
+                                onValueChangeFinished = {
+                                    val finalBass = localBass
+                                    onUpdateSettings { it.copy(bassBoostStrength = finalBass) }
                                 },
                                 valueRange = 0f..1000f,
                                 colors = SliderDefaults.colors(
@@ -518,7 +551,7 @@ fun SettingsContent(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "${(settings.bassBoostStrength / 10)}%",
+                                text = "${(localBass / 10)}%",
                                 color = colors.accent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,

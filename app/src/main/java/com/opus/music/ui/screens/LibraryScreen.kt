@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +68,7 @@ fun LibraryContent(
     downloadProgress: String? = null,
     onPlayNext: ((Track) -> Unit)? = null,
     onAddToQueue: ((Track) -> Unit)? = null,
+    onRemoveDownloads: ((Set<String>) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
@@ -119,6 +122,7 @@ fun LibraryContent(
             downloadProgress = downloadProgress,
             onPlayNext = onPlayNext,
             onAddToQueue = onAddToQueue,
+            onRemoveDownloads = if (activeBucket == "downloaded") onRemoveDownloads else null,
             bottomPadding = bottomPadding
         )
         return
@@ -380,18 +384,158 @@ fun LibraryContent(
             }
 
             else -> {
+                val isOfflineTab = section == 3
                 val list = if (section == 2) lib.history else lib.downloads
+                var selectMode by remember(section) { mutableStateOf(false) }
+                var selectedIds by remember(section) { mutableStateOf(setOf<String>()) }
+
                 if (list.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text("Nothing here yet", color = colors.muted)
                     }
                 } else {
+                    if (isOfflineTab && onRemoveDownloads != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            if (selectMode) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${selectedIds.size} selected",
+                                        color = colors.accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val allSelected = selectedIds.size == list.size
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.glassTop)
+                                            .clickable {
+                                                selectedIds = if (allSelected) emptySet() else list.map { it.id }.toSet()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            if (allSelected) "Clear" else "Select all",
+                                            color = colors.text,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (selectedIds.isNotEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color(0xFFD93838))
+                                                .clickable {
+                                                    onRemoveDownloads(selectedIds)
+                                                    selectedIds = emptySet()
+                                                    selectMode = false
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                            Text("Delete (${selectedIds.size})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.glassTop)
+                                            .clickable {
+                                                selectMode = false
+                                                selectedIds = emptySet()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Done", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "${list.size} offline tracks",
+                                    color = colors.muted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.glassTop)
+                                        .clickable {
+                                            selectMode = true
+                                            selectedIds = emptySet()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Checklist, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                    Text("Select & delete", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = bottomPadding),
                         modifier = Modifier.weight(1f)
                     ) {
                         itemsIndexed(list) { idx, t ->
-                            TrackRow(t, isCurrent = t.id == currentTrackId) { onPlayList(list, idx) }
+                            if (isOfflineTab && selectMode) {
+                                val checked = selectedIds.contains(t.id)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedIds = if (checked) selectedIds - t.id else selectedIds + t.id
+                                        }
+                                        .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            selectedIds = if (checked) selectedIds - t.id else selectedIds + t.id
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = colors.accent,
+                                            uncheckedColor = colors.muted
+                                        )
+                                    )
+                                    AsyncImage(
+                                        model = InnerTubeClient.upgradeThumbUrl(t.thumbnail),
+                                        contentDescription = t.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(46.dp).clip(RoundedCornerShape(9.dp))
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(t.title, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(t.channel, color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            } else {
+                                TrackRow(
+                                    track = t,
+                                    isCurrent = t.id == currentTrackId,
+                                    onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
+                                    onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
+                                    onDeleteOffline = if (isOfflineTab && onRemoveDownloads != null) ({ onRemoveDownloads(setOf(t.id)) }) else null
+                                ) { onPlayList(list, idx) }
+                            }
                         }
                     }
                 }
@@ -559,10 +703,13 @@ private fun MirrorGlassCollectionScaffold(
     downloadProgress: String? = null,
     onPlayNext: ((Track) -> Unit)? = null,
     onAddToQueue: ((Track) -> Unit)? = null,
+    onRemoveDownloads: ((Set<String>) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val colors = LocalOpusColors.current
     var searchOpen by remember { mutableStateOf(false) }
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var filterQuery by remember { mutableStateOf("") }
     val filteredTracks = remember(tracks, filterQuery) {
         val q = filterQuery.trim()
@@ -817,14 +964,77 @@ private fun MirrorGlassCollectionScaffold(
                         )
                     }
 
-                    // Track count label
-                    Text(
-                        text = "${filteredTracks.size} tracks",
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
+                    // Track count label + optional Select & Delete toolbar for offline downloads
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = if (selectMode) "${selectedIds.size} selected" else "${filteredTracks.size} tracks",
+                            color = if (selectMode) colors.accent else Color.White.copy(alpha = 0.72f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (onRemoveDownloads != null && filteredTracks.isNotEmpty()) {
+                            if (selectMode) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val allSel = selectedIds.size == filteredTracks.size
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .clickable {
+                                                selectedIds = if (allSel) emptySet() else filteredTracks.map { it.id }.toSet()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(if (allSel) "Clear" else "All", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (selectedIds.isNotEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color(0xFFD93838))
+                                                .clickable {
+                                                    onRemoveDownloads(selectedIds)
+                                                    selectedIds = emptySet()
+                                                    selectMode = false
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                            Text("Delete (${selectedIds.size})", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .clickable { selectMode = false; selectedIds = emptySet() }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text("Done", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .clickable { selectMode = true; selectedIds = emptySet() }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Checklist, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Text("Select & delete", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -846,13 +1056,49 @@ private fun MirrorGlassCollectionScaffold(
                 }
             } else {
                 itemsIndexed(filteredTracks) { idx, t ->
-                    TrackRow(
-                        track = t,
-                        isCurrent = t.id == currentTrackId,
-                        onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
-                        onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } }
-                    ) {
-                        onPlayTrack(filteredTracks, idx)
+                    if (selectMode && onRemoveDownloads != null) {
+                        val checked = selectedIds.contains(t.id)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedIds = if (checked) selectedIds - t.id else selectedIds + t.id
+                                }
+                                .padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp)
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    selectedIds = if (checked) selectedIds - t.id else selectedIds + t.id
+                                },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = colors.accent,
+                                    uncheckedColor = Color.White.copy(alpha = 0.6f)
+                                )
+                            )
+                            AsyncImage(
+                                model = InnerTubeClient.upgradeThumbUrl(t.thumbnail),
+                                contentDescription = t.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(9.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(t.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(t.channel, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    } else {
+                        TrackRow(
+                            track = t,
+                            isCurrent = t.id == currentTrackId,
+                            onPlayNext = onPlayNext?.let { cb -> { cb(t) } },
+                            onAddToQueue = onAddToQueue?.let { cb -> { cb(t) } },
+                            onDeleteOffline = onRemoveDownloads?.let { cb -> { cb(setOf(t.id)) } }
+                        ) {
+                            onPlayTrack(filteredTracks, idx)
+                        }
                     }
                 }
             }

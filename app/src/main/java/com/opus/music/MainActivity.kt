@@ -17,6 +17,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -500,6 +507,10 @@ private fun OpusMobileApp(
                         downloadProgress = ui.playlistDownloadProgress,
                         onPlayNext = { t -> player.playNextInQueue(t) },
                         onAddToQueue = { t -> player.addToQueue(t) },
+                        onRemoveDownloads = { ids ->
+                            ids.forEach { store.removeDownload(it) }
+                            player.showToast(if (ids.size == 1) "Deleted offline download" else "Deleted ${ids.size} offline downloads")
+                        },
                         bottomPadding = bottomPad
                     )
                     3 -> SettingsContent(
@@ -570,6 +581,13 @@ private fun OpusMobileApp(
             ui.currentTrack?.let { cur ->
                 val dur = ui.durationMs.coerceAtLeast(1L)
                 val prog = (ui.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                var miniDragX by remember { mutableFloatStateOf(0f) }
+                var miniSwipeDir by remember { mutableIntStateOf(1) } // 1=next (left swipe), -1=prev (right swipe)
+                val animMiniX by animateFloatAsState(
+                    targetValue = (miniDragX * 0.45f).coerceIn(-72f, 72f),
+                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                    label = "mini_drag_x"
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -586,22 +604,61 @@ private fun OpusMobileApp(
                             refractionAmountDp = 26f
                         )
                         .clip(RoundedCornerShape(22.dp))
+                        .pointerInput(cur.id) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { miniDragX = 0f },
+                                onDragEnd = {
+                                    if (miniDragX < -58f) {
+                                        miniSwipeDir = 1
+                                        player.playNext()
+                                    } else if (miniDragX > 58f) {
+                                        miniSwipeDir = -1
+                                        player.playPrev()
+                                    }
+                                    miniDragX = 0f
+                                },
+                                onDragCancel = { miniDragX = 0f },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    miniDragX += dragAmount
+                                }
+                            )
+                        }
                         .clickable { nowPlayingOpen = true }
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        AsyncImage(
-                            model = cur.thumbnail,
-                            contentDescription = cur.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(42.dp).clip(RoundedCornerShape(9.dp))
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(cur.title, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(cur.channel, color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        AnimatedContent(
+                            targetState = cur,
+                            transitionSpec = {
+                                val dir = if (miniSwipeDir >= 0) 1 else -1
+                                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { (it * 0.35f * dir).toInt() } +
+                                    fadeIn(tween(180)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { (-it * 0.35f * dir).toInt() } +
+                                            fadeOut(tween(140))
+                                    )
+                            },
+                            label = "mini_track_slide",
+                            modifier = Modifier
+                                .weight(1f)
+                                .graphicsLayer { translationX = animMiniX }
+                        ) { shown ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                AsyncImage(
+                                    model = shown.thumbnail,
+                                    contentDescription = shown.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(42.dp).clip(RoundedCornerShape(9.dp))
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(shown.title, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(shown.channel, color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                         IconButton(onClick = { player.togglePlayPause() }, modifier = Modifier.size(38.dp)) {
                             Icon(
@@ -610,7 +667,7 @@ private fun OpusMobileApp(
                                 tint = colors.text
                             )
                         }
-                        IconButton(onClick = { player.playNext() }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = { miniSwipeDir = 1; player.playNext() }, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = colors.text)
                         }
                     }
