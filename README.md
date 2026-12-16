@@ -12,7 +12,7 @@ A fast, lightweight, ad-free **YouTube Music** player for Android (Android 6.0+ 
 
 ## Changelog
 
-### v1.0.10
+### v1.1
 - Added **Full-Screen Lyrics Mode** inside the Lyrics tab with larger typography, seamless unbounded luminous haze glow on the active line, and Liquid Glass header + transport pill.
 - Added smooth **Marquee Scrolling** for long song titles across all 3 Now Playing styles and Full-Screen Lyrics.
 - Decluttered **Blur Glass** and **M3 Expressive** title bars by grouping secondary actions (Add to playlist, Share link, Switch player UI, Start radio) into a clean `•••` popup menu.
@@ -39,10 +39,10 @@ Push to the dedicated **`android`** branch on `killnbro-ui/Opus` (keeps the Wind
 
 ```powershell
 git add .
-git commit -m "Release Opus Android v1.0.10"
+git commit -m "Release Opus Android v1.1"
 git push origin android
 ```
 
-GitHub Actions (`.github/workflows/build-apk.yml`) automatically builds **`Opus-Android.apk`** and publishes release **`android-v1.0.10`** using `RELEASE_NOTES.md`.
+GitHub Actions (`.github/workflows/build-apk.yml`) automatically builds **`Opus-Android.apk`** and publishes release **`android-v1.1`** using `RELEASE_NOTES.md`.
 
 > **Signing tip:** Keep `OPUS_KEYSTORE_BASE64` (plus `OPUS_KEYSTORE_PASS`, `OPUS_KEY_ALIAS`, `OPUS_KEY_PASS`) configured in **GitHub → Settings → Secrets and variables → Actions** so existing users can update in-place without uninstalling.

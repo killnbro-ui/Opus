@@ -381,7 +381,8 @@ private fun OpusMobileApp(
                 updateMessage = "Update v${upd.version} available"
             } else {
                 updateMessage = if (appUpdater.lastCheckFailed) {
-                    "Couldn't reach GitHub – check your connection"
+                    val detail = appUpdater.lastErrorDetail
+                    if (detail.isNotBlank()) "Couldn't reach GitHub ($detail)" else "Couldn't reach GitHub – check your connection"
                 } else {
                     "You're on the latest version"
                 }

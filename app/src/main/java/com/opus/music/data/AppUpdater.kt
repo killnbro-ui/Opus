@@ -35,9 +35,17 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
     @Volatile var lastCheckFailed: Boolean = false
         private set
 
-    /** Checks GitHub Releases for a newer Android APK release (tag android-v* or any release with an .apk asset). */
+    @Volatile var lastErrorDetail: String = ""
+        private set
+
+    /**
+     * Checks GitHub Releases for a newer Android APK release.
+     * Primary: GitHub REST API.
+     * Fallback: github.com releases.atom feed (bypasses api.github.com 60 req/hr CGNAT IP rate limits).
+     */
     suspend fun checkForUpdate(): AppUpdateInfo? = withContext(Dispatchers.IO) {
         lastCheckFailed = false
+        lastErrorDetail = ""
         try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=15")
@@ -45,53 +53,120 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
                 .header("User-Agent", "OpusAndroid/${OpusApp.VERSION_NAME}")
                 .build()
 
-            val body = http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    lastCheckFailed = true
-                    return@withContext null
-                }
-                resp.body?.string() ?: run { lastCheckFailed = true; return@withContext null }
-            }
-
-            val arr = JSONArray(body)
-            for (i in 0 until arr.length()) {
-                val rel = arr.optJSONObject(i) ?: continue
-                if (rel.optBoolean("draft", false)) continue
-                val tag = rel.optString("tag_name", "")
-                val assets = rel.optJSONArray("assets") ?: continue
-                var apkUrl = ""
-                var apkSize = 0L
-                for (j in 0 until assets.length()) {
-                    val a = assets.optJSONObject(j) ?: continue
-                    val name = a.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = a.optString("browser_download_url", "")
-                        apkSize = a.optLong("size", 0L)
-                        break
+            val apiResp = http.newCall(req).execute()
+            apiResp.use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (!body.isNullOrBlank()) {
+                        return@withContext parseApiReleases(body)
                     }
+                } else {
+                    lastErrorDetail = "HTTP ${resp.code}"
                 }
-                if (apkUrl.isBlank()) continue
+            }
+        } catch (e: Exception) {
+            lastErrorDetail = e.javaClass.simpleName
+        }
 
-                val remoteVer = normalizeVersion(tag)
-                if (isNewerVersion(remoteVer, OpusApp.VERSION_NAME)) {
-                    val notes = rel.optString("body", "").trim()
-                        .ifBlank { "Bug fixes and improvements." }
-                    return@withContext AppUpdateInfo(
-                        version = remoteVer,
-                        tagName = tag,
-                        releaseNotes = notes,
-                        apkUrl = apkUrl,
-                        apkSizeBytes = apkSize
-                    )
+        // Fallback: GitHub Atom feed (no 60 req/hr API rate limit on shared mobile carrier IPs)
+        try {
+            val atomReq = Request.Builder()
+                .url("https://github.com/$repoOwner/$repoName/releases.atom")
+                .header("User-Agent", "OpusAndroid/${OpusApp.VERSION_NAME}")
+                .build()
+            http.newCall(atomReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val xml = resp.body?.string().orEmpty()
+                    if (xml.isNotBlank()) {
+                        lastCheckFailed = false
+                        lastErrorDetail = ""
+                        return@withContext parseAtomReleases(xml)
+                    }
+                } else {
+                    lastErrorDetail = "HTTP ${resp.code}"
                 }
-                // Latest Android release is already installed or older
+            }
+        } catch (e: Exception) {
+            if (lastErrorDetail.isBlank()) lastErrorDetail = e.javaClass.simpleName
+        }
+
+        lastCheckFailed = true
+        null
+    }
+
+    private fun parseApiReleases(body: String): AppUpdateInfo? {
+        val arr = JSONArray(body)
+        for (i in 0 until arr.length()) {
+            val rel = arr.optJSONObject(i) ?: continue
+            if (rel.optBoolean("draft", false)) continue
+            val tag = rel.optString("tag_name", "")
+            val assets = rel.optJSONArray("assets") ?: continue
+            var apkUrl = ""
+            var apkSize = 0L
+            for (j in 0 until assets.length()) {
+                val a = assets.optJSONObject(j) ?: continue
+                val name = a.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkUrl = a.optString("browser_download_url", "")
+                    apkSize = a.optLong("size", 0L)
+                    break
+                }
+            }
+            if (apkUrl.isBlank()) continue
+
+            val remoteVer = normalizeVersion(tag)
+            if (isNewerVersion(remoteVer, OpusApp.VERSION_NAME)) {
+                val notes = rel.optString("body", "").trim()
+                    .ifBlank { "Bug fixes and improvements." }
+                return AppUpdateInfo(
+                    version = remoteVer,
+                    tagName = tag,
+                    releaseNotes = notes,
+                    apkUrl = apkUrl,
+                    apkSizeBytes = apkSize
+                )
+            }
+            // Latest Android release is already installed or older
+            break
+        }
+        return null
+    }
+
+    private fun parseAtomReleases(xml: String): AppUpdateInfo? {
+        val entryRegex = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+        val linkRegex = Regex("<link[^>]*href=\"([^\"]*?/releases/tag/([^\"]+))\"[^>]*/>")
+        for (match in entryRegex.findAll(xml)) {
+            val entry = match.groupValues[1]
+            val linkMatch = linkRegex.find(entry) ?: continue
+            val tag = linkMatch.groupValues[2].trim()
+            if (!tag.startsWith("android-", ignoreCase = true)) continue
+
+            val remoteVer = normalizeVersion(tag)
+            if (!isNewerVersion(remoteVer, OpusApp.VERSION_NAME)) {
                 break
             }
-            null
-        } catch (_: Exception) {
-            lastCheckFailed = true
-            null
+            val apkUrl = "https://github.com/$repoOwner/$repoName/releases/download/$tag/Opus-Android.apk"
+            val headOk = try {
+                val headReq = Request.Builder()
+                    .url(apkUrl)
+                    .head()
+                    .header("User-Agent", "OpusAndroid/${OpusApp.VERSION_NAME}")
+                    .build()
+                http.newCall(headReq).execute().use { it.isSuccessful }
+            } catch (_: Exception) {
+                false
+            }
+            if (!headOk) continue
+
+            return AppUpdateInfo(
+                version = remoteVer,
+                tagName = tag,
+                releaseNotes = "New Opus Android v$remoteVer release is available on GitHub.",
+                apkUrl = apkUrl,
+                apkSizeBytes = 0L
+            )
         }
+        return null
     }
 
     /** Downloads the APK into cacheDir/updates/Opus-Update.apk with live progress. */

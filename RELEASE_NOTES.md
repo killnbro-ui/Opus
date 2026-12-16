@@ -1,4 +1,4 @@
-## Opus Android v1.0.10
+## Opus Android v1.1
 
 A refined Now Playing, Full-Screen Lyrics, and offline audio update — adding immersive full-screen lyrics with seamless glow, scrolling song titles, decluttered action menus, local audio import, and clean stock audio output.
 
@@ -13,11 +13,12 @@ A refined Now Playing, Full-Screen Lyrics, and offline audio update — adding i
 - **Removed Built-in Software Equalizer & Volume Normalization**: Restored stock untouched Media3/ExoPlayer audio output to eliminate sound distortion while keeping the native **Device System Equalizer** launcher under **Settings → Playback & Audio**.
 
 ### Bug Fixes
+- **GitHub Updater `releases.atom` Fallback**: Fixed "Couldn't reach GitHub" on mobile carrier CGNAT IPs (`api.github.com` 60 req/hr rate limit) by falling back to `releases.atom` and showing exact HTTP/network diagnostics.
 - **Fixed Share Pill Wrapping on Narrow Screens**: Tightened `GlassPillButton` padding and added single-line + horizontal scroll protection so the Classic Now Playing action pills never squash or wrap vertically on narrower phones.
 - **Fixed Now Playing Touch-Through Bug**: Blocked unconsumed taps on `NowPlayingSheet` so tapping around the seekbar or bitrate label never leaks through to Settings or Library rows underneath.
 - **Fixed Random "Playback Hiccup" Error Toasts**: Suppressed noisy first-attempt transient I/O error alerts during automatic client-switching and network recovery.
 - **Fixed Local Track Artwork & Cleanup**: Prevented locally imported tracks from requesting invalid YouTube thumbnail URLs and automatically clean up extracted cover art on delete.
 
 ### Technical
-- `versionCode = 12`, `versionName = "1.0.10"`
+- `versionCode = 13`, `versionName = "1.1"`
 - Android build stack: `minSdk 23` (Android 6.0+), `targetSdk 35`, `compileSdk 36`, Kotlin `2.3.10`, AGP `8.9.1`, Gradle `8.11.1`.

@@ -12,8 +12,8 @@ android {
         applicationId = "com.opus.music"
         minSdk = 23
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.10"
+        versionCode = 13
+        versionName = "1.1"
         multiDexEnabled = true
         vectorDrawables {
             useSupportLibrary = true
