@@ -11,6 +11,24 @@ A fast, lightweight, ad-free **YouTube Music** player for Android (Android 6.0+ 
 - **Built-in GitHub Auto-Updates**: Checks GitHub Releases on launch, downloads new APKs in-app with a progress bar, and installs in one tap.
 
 ## Changelog
+### v1.2
+-Rewrote Crossfade into a true Spotify-style dual-deck ping-pong engine: the currently playing track is never paused, sought, or cloned mid-song; the next track pre-buffers silently from 0:00 with a full queue snapshot, hands off MediaSession atomically, blends on a 60fps smoothstep equal-power curve (cos/sin), and falls back to track metadata durations when ExoPlayer reports unknown duration.
+
+-Upgraded Synced Lyrics (LyricsView) for smooth gliding transitions: eased focal-zone scrolling (CubicBezierEasing), GPU-driven active line scaling & lift with zero layout reflow jumps, and continuous glow, color, and blur crossfades across both full-screen and embedded views.
+
+-Replaced all app icons with the new intertwined O Opus logo: added an Android Adaptive Icon (mipmap-anydpi-v26) with Android 13+ Material You <monochrome> layer, regenerated mdpi–xxxhdpi legacy icons, and added a theme-adaptive in-app header logo.
+
+-Added Liquid Glass tab pill drag-to-glide with haptics, directional page transitions, left-to-right swipe-back navigation with bounded tab history, unified BackHandler, and swipe-back from Lyrics/Up Next to the Player.
+
+-Refined Now Playing across all 3 styles: dead-center title-to-action-icon alignment in Blur Glass and Adaptive modes, improved artwork/title/control hierarchy, toned-down secondary controls, larger 36dp/38dp seekbar hit targets, and consistent spacing.
+
+-Upgraded Library with seamless full-bleed blurred album-art backdrops (BlendMode.DstIn hero dissolve + luminance-reactive text) on opened playlists/collections, playlist sorting (Recent / A–Z / Most songs), clearer offline download badges, richer empty states, and more discoverable multi-select actions.
+
+-Reorganized Settings into grouped sections with inline explanations for Crossfade and Liquid Glass, per-customization Reset controls, and haptic + toast feedback on changes.
+
+-Fixed Light & Baby Pink theme contrast via ensureReadableAccent, keeping selected chips, tabs, and active highlights crisp and legible when white/bright accents are chosen.
+
+-Hardened persistence, networking, updater & CI: AtomicFile + fd.sync() in LibraryStore, rememberSaveable navigation/library state restoration, usesCleartextTraffic="false", HTTPS/WSS-only Listen Together with host lock, HTTPS-only Spotify redirects, trusted HTTPS GitHub/CDN redirect checks in AppUpdater, BuildConfig-backed version reporting, zero !! assertions, and persistent OPUS_KEYSTORE_BASE64 enforcement in GitHub Actions.
 
 ### v1.1
 - Added **Full-Screen Lyrics Mode** inside the Lyrics tab with larger typography, seamless unbounded luminous haze glow on the active line, and Liquid Glass header + transport pill.
