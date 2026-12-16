@@ -23,6 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +47,30 @@ import com.opus.music.model.Playlist
 import com.opus.music.model.Track
 import com.opus.music.ui.theme.LocalOpusColors
 import com.opus.music.ui.theme.liquidGlass
+
+/** Pixel-art heart used as the Baby Pink theme's logo / home artwork (drawn without smoothing so it stays crisp). */
+@Composable
+fun PinkHeart(size: androidx.compose.ui.unit.Dp, pulse: Boolean = false, modifier: Modifier = Modifier) {
+    val bitmap = ImageBitmap.imageResource(R.drawable.pink_heart)
+    val scale = if (pulse) {
+        val t = rememberInfiniteTransition(label = "heartPulse")
+        val v by t.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "heartScale"
+        )
+        v
+    } else 1f
+    Image(
+        bitmap = bitmap,
+        contentDescription = "Opus",
+        filterQuality = FilterQuality.None,
+        modifier = modifier
+            .size(size)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+    )
+}
 
 @Composable
 fun TopSearchHeader(
@@ -58,11 +92,15 @@ fun TopSearchHeader(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Image(
-                painter = painterResource(R.drawable.opus_logo),
-                contentDescription = "Opus",
-                modifier = Modifier.size(26.dp)
-            )
+            if (themeMode == 2) {
+                PinkHeart(size = 30.dp)
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.opus_logo),
+                    contentDescription = "Opus",
+                    modifier = Modifier.size(26.dp)
+                )
+            }
             Spacer(Modifier.width(8.dp))
             Text("Opus", color = colors.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Box(
@@ -84,10 +122,11 @@ fun TopSearchHeader(
                     imageVector = when (themeMode) {
                         0 -> Icons.Rounded.DarkMode
                         1 -> Icons.Rounded.LightMode
-                        else -> Icons.Rounded.Favorite
+                        2 -> Icons.Rounded.Favorite
+                        else -> Icons.Rounded.AcUnit
                     },
                     contentDescription = "Theme",
-                    tint = if (themeMode == 2) colors.accent else colors.text,
+                    tint = if (themeMode == 2 || themeMode == 3) colors.accent else colors.text,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -187,6 +226,7 @@ fun HomeFeedContent(
     onOpenPlaylist: (Playlist) -> Unit,
     onRefreshQuickPicks: () -> Unit,
     onPlayRadio: (Track) -> Unit,
+    themeMode: Int = 0,
     bottomPadding: androidx.compose.ui.unit.Dp
 ) {
     val colors = LocalOpusColors.current
@@ -194,10 +234,21 @@ fun HomeFeedContent(
         contentPadding = PaddingValues(bottom = bottomPadding),
         modifier = Modifier.fillMaxSize()
     ) {
+        if (themeMode == 2 && searchResults == null) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), contentAlignment = Alignment.Center) {
+                    PinkHeart(size = 128.dp, pulse = true)
+                }
+            }
+        }
         if (loading) {
             item {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp)
+                    if (themeMode == 2) {
+                        PinkHeart(size = 44.dp, pulse = true)
+                    } else {
+                        CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp)
+                    }
                 }
             }
         }

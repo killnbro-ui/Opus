@@ -149,32 +149,45 @@ fun SettingsContent(
 
         item {
             SettingsSection("Appearance") {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(4.dp))
-                    listOf("Dark", "Light", "Baby Pink").forEachIndexed { idx, label ->
-                        val sel = settings.themeMode == idx
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .background(
-                                    if (sel) colors.glassTop else Color.Transparent,
-                                    RoundedCornerShape(999.dp)
-                                )
-                                .clickable { onSetTheme(idx) }
-                                .padding(vertical = 8.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Theme", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    val themeRows = listOf(
+                        listOf(0 to "Dark", 1 to "Light"),
+                        listOf(2 to "Baby Pink", 3 to "Christmas")
+                    )
+                    themeRows.forEach { rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                label,
-                                color = if (sel) colors.accent else colors.text,
-                                fontSize = 12.sp,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
-                            )
+                            rowItems.forEach { (idx, label) ->
+                                val sel = settings.themeMode == idx
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(
+                                            if (sel) colors.glassTop else Color.Transparent,
+                                            RoundedCornerShape(999.dp)
+                                        )
+                                        .clickable { onSetTheme(idx) }
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        label,
+                                        color = if (sel) colors.accent else colors.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
                     }
                 }

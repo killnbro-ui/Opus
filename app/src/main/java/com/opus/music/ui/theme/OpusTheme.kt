@@ -69,6 +69,19 @@ val BabyPinkGlassColors = OpusGlassColors(
     glassRim = Color(0x45FF6FA5)
 )
 
+val ChristmasGlassColors = OpusGlassColors(
+    isDark = true,
+    bg = Color(0xFF071611),
+    surface = Color(0xFF0E241C),
+    text = Color(0xFFFAF6F0),
+    muted = Color(0xFFA7BDB3),
+    accent = Color(0xFFE63946),
+    glassTop = Color(0x28FFD166),
+    glassBottom = Color(0x141B4332),
+    glassBase = Color(0xC20D221A),
+    glassRim = Color(0x55FFD166)
+)
+
 val LocalOpusColors = staticCompositionLocalOf { DarkGlassColors }
 
 /**
@@ -100,6 +113,7 @@ fun OpusTheme(
     val glass = when (themeMode) {
         1 -> LightGlassColors
         2 -> BabyPinkGlassColors
+        3 -> ChristmasGlassColors
         else -> DarkGlassColors
     }
     val scheme = if (glass.isDark) {

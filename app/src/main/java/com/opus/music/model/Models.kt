@@ -95,7 +95,7 @@ data class LyricsResult(
 )
 
 data class AppSettings(
-    val themeMode: Int = 0, // 0=Dark, 1=Light, 2=Baby Pink
+    val themeMode: Int = 0, // 0=Dark, 1=Light, 2=Baby Pink, 3=Christmas
     val glowEnabled: Boolean = true,
     val lyricsEnabled: Boolean = true,
     val sponsorBlock: Boolean = true,
@@ -116,7 +116,7 @@ data class AppSettings(
         fun fromJson(o: JSONObject?): AppSettings {
             if (o == null) return AppSettings()
             val mode = if (o.has("themeMode")) {
-                o.optInt("themeMode", 0).coerceIn(0, 2)
+                o.optInt("themeMode", 0).coerceIn(0, 3)
             } else {
                 if (o.optBoolean("darkTheme", true)) 0 else 1
             }

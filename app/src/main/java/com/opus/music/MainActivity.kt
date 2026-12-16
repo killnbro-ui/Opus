@@ -11,6 +11,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -227,6 +232,10 @@ private fun OpusMobileApp(
             )
         }
 
+        if (lib.settings.themeMode == 3) {
+            ChristmasBackdrop()
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -251,9 +260,14 @@ private fun OpusMobileApp(
                 ytLinked = lib.settings.ytCookies.isNotBlank(),
                 themeMode = lib.settings.themeMode,
                 onToggleTheme = {
-                    val next = (lib.settings.themeMode + 1) % 3
+                    val next = (lib.settings.themeMode + 1) % 4
                     store.updateSettings { it.copy(themeMode = next) }
-                    val name = when (next) { 1 -> "Light"; 2 -> "Baby Pink"; else -> "Dark" }
+                    val name = when (next) {
+                        1 -> "Light"
+                        2 -> "Baby Pink"
+                        3 -> "Christmas"
+                        else -> "Dark"
+                    }
                     player.showToast("Theme: $name")
                 },
                 onLinkYouTube = { showYtLogin = true }
@@ -290,6 +304,7 @@ private fun OpusMobileApp(
                         onOpenPlaylist = { pl -> openedPlaylistId = pl.id },
                         onRefreshQuickPicks = { loadQuickPicks() },
                         onPlayRadio = { t -> player.playRadio(t) },
+                        themeMode = lib.settings.themeMode,
                         bottomPadding = bottomPad
                     )
                     1 -> ExploreContent(
@@ -684,5 +699,63 @@ private fun OpusMobileApp(
                 ) { Text("Later") }
             }
         )
+    }
+}
+
+@Composable
+private fun ChristmasBackdrop() {
+    val transition = rememberInfiniteTransition(label = "christmasSnow")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "snowProgress"
+    )
+    // Deterministic snowflake seeds (xFrac, yOffset, radiusDp, speedMult, alpha)
+    val flakes = remember {
+        List(28) { i ->
+            val h1 = ((i * 73 + 19) % 100) / 100f
+            val h2 = ((i * 41 + 7) % 100) / 100f
+            val r = 1.6f + (i % 4) * 0.85f
+            val spd = 1f + (i % 3) * 0.5f
+            val a = 0.22f + (i % 5) * 0.09f
+            floatArrayOf(h1, h2, r, spd, a)
+        }
+    }
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        // Subtle festive bokeh glow: warm crimson top-left + champagne gold top-right
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x2EE63946), Color.Transparent),
+                center = Offset(size.width * 0.14f, size.height * 0.10f),
+                radius = size.width * 0.72f
+            ),
+            radius = size.width * 0.72f,
+            center = Offset(size.width * 0.14f, size.height * 0.10f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x26FFD166), Color.Transparent),
+                center = Offset(size.width * 0.88f, size.height * 0.18f),
+                radius = size.width * 0.65f
+            ),
+            radius = size.width * 0.65f,
+            center = Offset(size.width * 0.88f, size.height * 0.18f)
+        )
+        // Gentle drifting snow
+        for (f in flakes) {
+            val yFrac = (f[1] + progress * f[3]) % 1f
+            val drift = kotlin.math.sin((yFrac * 6.283185f) + f[0] * 12f) * 18f
+            val x = (f[0] * size.width + drift).coerceIn(0f, size.width)
+            val y = yFrac * size.height
+            drawCircle(
+                color = Color.White.copy(alpha = f[4]),
+                radius = f[2] * density,
+                center = Offset(x, y)
+            )
+        }
     }
 }
