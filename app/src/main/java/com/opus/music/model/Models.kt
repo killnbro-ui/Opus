@@ -99,6 +99,7 @@ data class AppSettings(
     val glowEnabled: Boolean = true,
     val lyricsEnabled: Boolean = true,
     val sponsorBlock: Boolean = true,
+    val autoUpdateCheck: Boolean = true,
     val ytCookies: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -107,6 +108,7 @@ data class AppSettings(
         put("glowEnabled", glowEnabled)
         put("lyricsEnabled", lyricsEnabled)
         put("sponsorBlock", sponsorBlock)
+        put("autoUpdateCheck", autoUpdateCheck)
         put("ytCookies", ytCookies)
     }
 
@@ -123,6 +125,7 @@ data class AppSettings(
                 glowEnabled = o.optBoolean("glowEnabled", true),
                 lyricsEnabled = o.optBoolean("lyricsEnabled", true),
                 sponsorBlock = o.optBoolean("sponsorBlock", true),
+                autoUpdateCheck = o.optBoolean("autoUpdateCheck", true),
                 ytCookies = o.optString("ytCookies", "")
             )
         }

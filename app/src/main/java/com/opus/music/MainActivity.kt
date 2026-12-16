@@ -1,7 +1,11 @@
 package com.opus.music
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -39,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.opus.music.data.InnerTubeClient
 import androidx.compose.ui.platform.LocalContext
+import com.opus.music.BuildConfig
 import com.opus.music.data.AppUpdateInfo
 import com.opus.music.data.AppUpdater
 import com.opus.music.data.SpotifyImporter
@@ -57,13 +62,25 @@ class MainActivity : ComponentActivity() {
     private lateinit var innerTube: InnerTubeClient
     private lateinit var player: PlayerController
 
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* media notification works either way */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        store = LibraryStore(applicationContext)
-        innerTube = InnerTubeClient()
-        player = PlayerController(applicationContext, innerTube, store, LyricsRepository(innerTube.http))
+        // Android 13+: without this the lock-screen / notification player controls never show up.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        // Shared with the playback service, so the queue keeps working even if this Activity is destroyed.
+        val app = application as OpusApp
+        store = app.store
+        innerTube = app.innerTube
+        player = PlayerController(applicationContext, innerTube, store, LyricsRepository(innerTube.http), app.trackRegistry)
 
         setContent {
             val lib by store.state.collectAsState()
@@ -98,7 +115,7 @@ private fun OpusMobileApp(
     val colors = LocalOpusColors.current
     val scope = rememberCoroutineScope()
 
-    var navTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Explore, 2=Library
+    var navTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Explore, 2=Library, 3=Settings
     var query by remember { mutableStateOf("") }
     var quickPicks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searchResults by remember { mutableStateOf<List<Track>?>(null) }
@@ -122,14 +139,54 @@ private fun OpusMobileApp(
     var updateProgress by remember { mutableFloatStateOf(0f) }
     var updateStatus by remember { mutableStateOf("") }
 
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf("") }
+
     LaunchedEffect(Unit) {
-        pendingUpdate = appUpdater.checkForUpdate()
+        if (lib.settings.autoUpdateCheck) {
+            pendingUpdate = appUpdater.checkForUpdate()
+        }
     }
+
+    fun checkUpdatesNow() {
+        scope.launch {
+            checkingUpdate = true
+            updateMessage = ""
+            val upd = appUpdater.checkForUpdate()
+            checkingUpdate = false
+            if (upd != null) {
+                pendingUpdate = upd
+                updateMessage = "Update v${upd.version} available"
+            } else {
+                updateMessage = if (appUpdater.lastCheckFailed) {
+                    "Couldn't reach GitHub – check your connection"
+                } else {
+                    "You're on the latest version"
+                }
+            }
+        }
+    }
+
+    // Ids already shown on earlier refreshes (this session) so each refresh brings new songs.
+    val shownPicks = remember { LinkedHashSet<String>() }
 
     fun loadQuickPicks() {
         scope.launch {
             feedLoading = true
-            quickPicks = innerTube.fetchQuickPicks(lib.settings.ytCookies, 20)
+            val recent = (listOfNotNull(ui.currentTrack?.id) + lib.history.take(25).map { it.id }).distinct()
+            val picks = innerTube.fetchQuickPicks(
+                cookies = lib.settings.ytCookies,
+                recentIds = recent,
+                likedIds = lib.liked.take(40).map { it.id },
+                playedIds = lib.history.take(40).map { it.id }.toSet(),
+                excludeIds = shownPicks.toSet(),
+                limit = 12
+            )
+            if (picks.isNotEmpty()) {
+                quickPicks = picks
+                picks.forEach { shownPicks.add(it.id) }
+                while (shownPicks.size > 150) shownPicks.remove(shownPicks.first())
+            }
             feedLoading = false
         }
     }
@@ -232,6 +289,7 @@ private fun OpusMobileApp(
                         onPlayList = { list, idx -> player.playList(list, idx) },
                         onOpenPlaylist = { pl -> openedPlaylistId = pl.id },
                         onRefreshQuickPicks = { loadQuickPicks() },
+                        onPlayRadio = { t -> player.playRadio(t) },
                         bottomPadding = bottomPad
                     )
                     1 -> ExploreContent(
@@ -243,6 +301,34 @@ private fun OpusMobileApp(
                                 searchResults = innerTube.searchMusic(q, 25)
                                 feedLoading = false
                             }
+                        },
+                        bottomPadding = bottomPad
+                    )
+                    3 -> SettingsContent(
+                        lib = lib,
+                        versionName = BuildConfig.VERSION_NAME,
+                        versionCode = BuildConfig.VERSION_CODE,
+                        checkingUpdate = checkingUpdate,
+                        updateMessage = updateMessage,
+                        installAllowed = appUpdater.canInstallPackages(appContext),
+                        onCheckUpdate = { checkUpdatesNow() },
+                        onOpenInstallPermission = { appUpdater.openInstallPermissionSettings(appContext) },
+                        onSetTheme = { mode ->
+                            store.updateSettings { it.copy(themeMode = mode) }
+                        },
+                        onUpdateSettings = { transform -> store.updateSettings(transform) },
+                        onLinkYouTube = { showYtLogin = true },
+                        onUnlinkYouTube = {
+                            store.updateSettings { it.copy(ytCookies = "") }
+                            player.showToast("YouTube unlinked")
+                        },
+                        onClearHistory = {
+                            store.clearHistory()
+                            player.showToast("History cleared")
+                        },
+                        onClearDownloads = {
+                            store.clearDownloads()
+                            player.showToast("Downloads deleted")
                         },
                         bottomPadding = bottomPad
                     )
@@ -327,7 +413,8 @@ private fun OpusMobileApp(
                 listOf(
                     Triple(0, "Home", Icons.Rounded.Home),
                     Triple(1, "Explore", Icons.Rounded.Explore),
-                    Triple(2, "Library", Icons.Rounded.LibraryMusic)
+                    Triple(2, "Library", Icons.Rounded.LibraryMusic),
+                    Triple(3, "Settings", Icons.Rounded.Settings)
                 ).forEach { (idx, label, icon) ->
                     val sel = navTab == idx
                     Column(
@@ -343,7 +430,7 @@ private fun OpusMobileApp(
                                     query = ""
                                 }
                             }
-                            .padding(horizontal = 22.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Icon(icon, contentDescription = label, tint = if (sel) colors.accent else colors.muted, modifier = Modifier.size(21.dp))
                         Text(label, color = if (sel) colors.accent else colors.muted, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)

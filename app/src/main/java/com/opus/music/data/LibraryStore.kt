@@ -81,6 +81,13 @@ class LibraryStore(private val context: Context) {
         save(_state.value.copy(history = emptyList()))
     }
 
+    fun clearDownloads() {
+        val cur = _state.value
+        cur.downloads.forEach { t -> t.localFile?.let { File(it).delete() } }
+        downloadsDir.listFiles()?.forEach { it.delete() }
+        save(cur.copy(downloads = emptyList()))
+    }
+
     fun addDownload(track: Track) {
         val cur = _state.value
         val updated = listOf(track) + cur.downloads.filterNot { it.id == track.id }

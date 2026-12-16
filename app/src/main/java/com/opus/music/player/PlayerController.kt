@@ -3,15 +3,13 @@ package com.opus.music.player
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.get
-import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.opus.music.data.InnerTubeClient
@@ -51,22 +49,69 @@ data class PlayerUiState(
     val toastMessage: String? = null
 )
 
+/**
+ * UI-side mirror of the playback service. The real queue lives inside the service's ExoPlayer
+ * (so music keeps going when the Activity is gone); this class sends commands to it and reflects its state.
+ */
 class PlayerController(
     context: Context,
     val innerTube: InnerTubeClient,
     val store: LibraryStore,
-    val lyricsRepo: LyricsRepository
+    val lyricsRepo: LyricsRepository,
+    private val registry: MutableMap<String, Track>
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
-    private var pendingMediaItem: Pair<MediaItem, Triple<Track, String, Boolean>>? = null
-    private var retriedCurrent = false
-    private var playJob: Job? = null
+    private val pending = ArrayList<(MediaController) -> Unit>()
     private var sponsorSegments: List<Pair<Double, Double>> = emptyList()
+    private var streamInfoForId: String? = null
     private val skippedSegments = HashSet<String>()
 
     private val _ui = MutableStateFlow(PlayerUiState())
     val ui: StateFlow<PlayerUiState> = _ui.asStateFlow()
+
+    private fun repeatToUi(mode: Int): Int = when (mode) {
+        Player.REPEAT_MODE_ALL -> 1
+        Player.REPEAT_MODE_ONE -> 2
+        else -> 0
+    }
+
+    private fun repeatFromUi(mode: Int): Int = when (mode) {
+        1 -> Player.REPEAT_MODE_ALL
+        2 -> Player.REPEAT_MODE_ONE
+        else -> Player.REPEAT_MODE_OFF
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _ui.value = _ui.value.copy(isPlaying = isPlaying)
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            _ui.value = _ui.value.copy(isLoading = state == Player.STATE_BUFFERING)
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            controller?.let { handleTransition(it, mediaItem) }
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            controller?.let { syncQueue(it) }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            _ui.value = _ui.value.copy(repeatMode = repeatToUi(repeatMode))
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _ui.value = _ui.value.copy(shuffle = shuffleModeEnabled)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            // The service already retries with a fresh URL / skips ahead on its own; this is just feedback.
+            showToast("Playback hiccup (${error.errorCodeName}) – trying again")
+        }
+    }
 
     init {
         val token = SessionToken(context, ComponentName(context, OpusPlaybackService::class.java))
@@ -75,52 +120,18 @@ class PlayerController(
             try {
                 val mc = future.get()
                 controller = mc
-                mc.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        _ui.value = _ui.value.copy(isPlaying = isPlaying)
-                    }
-
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY) {
-                            _ui.value = _ui.value.copy(isLoading = false)
-                        } else if (state == Player.STATE_ENDED) {
-                            onTrackEnded()
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        val cur = _ui.value.currentTrack
-                        if (cur != null && !retriedCurrent) {
-                            retriedCurrent = true
-                            scope.launch {
-                                val fresh = innerTube.extractAudio(cur.id, cookies = store.state.value.settings.ytCookies, forceRefresh = true)
-                                if (fresh != null) {
-                                    OpusPlaybackService.activeUserAgent = fresh.userAgent
-                                    startExoPlayer(cur, fresh.audioUrl.toUri(), fresh.qualityLabel, offline = false)
-                                } else {
-                                    _ui.value = _ui.value.copy(isLoading = false, isPlaying = false)
-                                    showToast("Playback error: ${error.errorCodeName}")
-                                }
-                            }
-                        } else {
-                            _ui.value = _ui.value.copy(isLoading = false, isPlaying = false)
-                            showToast("Playback error: ${error.errorCodeName}")
-                        }
-                    }
-                })
-                pendingMediaItem?.let { (item, meta) ->
-                    pendingMediaItem = null
-                    mc.setMediaItem(item)
-                    mc.prepare()
-                    mc.play()
-                    _ui.value = _ui.value.copy(
-                        currentTrack = meta.first,
-                        isLoading = false,
-                        isPlaying = true,
-                        qualityLabel = meta.second,
-                        offlinePlaying = meta.third
-                    )
-                }
+                mc.addListener(listener)
+                _ui.value = _ui.value.copy(
+                    isPlaying = mc.isPlaying,
+                    shuffle = mc.shuffleModeEnabled,
+                    repeatMode = repeatToUi(mc.repeatMode)
+                )
+                // Re-attach to whatever the service is already playing (e.g. Activity was recreated).
+                syncQueue(mc)
+                if (mc.mediaItemCount > 0) handleTransition(mc, mc.currentMediaItem)
+                val todo = pending.toList()
+                pending.clear()
+                todo.forEach { it(mc) }
             } catch (e: Exception) {
                 showToast("Player service error: ${e.message ?: "unknown"}")
             }
@@ -134,6 +145,18 @@ class PlayerController(
                     val pos = mc.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.coerceAtLeast(0L)
                     val cur = _ui.value
+                    val curId = cur.currentTrack?.id
+
+                    // Pick up quality label + SponsorBlock segments once the service has resolved this track's stream
+                    var quality = cur.qualityLabel
+                    if (curId != null && streamInfoForId != curId) {
+                        innerTube.peekStream(curId)?.let { si ->
+                            streamInfoForId = curId
+                            sponsorSegments = si.sponsorSegments
+                            if (!cur.offlinePlaying) quality = si.qualityLabel
+                        }
+                    }
+
                     var updatedLines = cur.lyricsLines
                     // Rebuild estimated auto-sync lines once real duration is known for plain lyrics
                     if (dur > 15_000L && cur.lyrics != null && !cur.lyrics.synced && cur.lyrics.plain.isNotBlank() && cur.durationMs != dur) {
@@ -143,12 +166,13 @@ class PlayerController(
                         positionMs = pos,
                         durationMs = if (dur > 0L) dur else cur.durationMs,
                         isPlaying = mc.isPlaying,
+                        qualityLabel = quality,
                         lyricsLines = updatedLines
                     )
                     if (store.state.value.settings.sponsorBlock && sponsorSegments.isNotEmpty()) {
                         val posSec = pos / 1000.0
                         for ((start, end) in sponsorSegments) {
-                            val key = "${cur.currentTrack?.id}:$start"
+                            val key = "$curId:$start"
                             if (posSec >= start && posSec < end - 0.5 && skippedSegments.add(key)) {
                                 mc.seekTo((end * 1000.0).toLong())
                                 showToast("Skipped non-music segment")
@@ -161,43 +185,36 @@ class PlayerController(
         }
     }
 
-    fun showToast(msg: String) {
-        _ui.value = _ui.value.copy(toastMessage = msg)
-        scope.launch {
-            delay(2600.milliseconds)
-            if (_ui.value.toastMessage == msg) {
-                _ui.value = _ui.value.copy(toastMessage = null)
-            }
-        }
+    private fun withController(block: (MediaController) -> Unit) {
+        val mc = controller
+        if (mc != null) block(mc) else pending.add(block)
     }
 
-    fun playList(tracks: List<Track>, startIndex: Int = 0) {
-        if (tracks.isEmpty()) return
-        val idx = startIndex.coerceIn(0, tracks.lastIndex)
-        _ui.value = _ui.value.copy(queue = tracks, queueIndex = idx)
-        loadAndPlay(tracks[idx])
+    private fun syncQueue(mc: MediaController) {
+        val n = mc.mediaItemCount
+        val list = ArrayList<Track>(n)
+        for (i in 0 until n) list.add(mc.getMediaItemAt(i).toTrack(registry))
+        _ui.value = _ui.value.copy(
+            queue = list,
+            queueIndex = if (n == 0) -1 else mc.currentMediaItemIndex
+        )
     }
 
-    fun playQueueIndex(index: Int) {
-        val q = _ui.value.queue
-        if (index !in q.indices) return
-        _ui.value = _ui.value.copy(queueIndex = index)
-        loadAndPlay(q[index])
-    }
-
-    private fun loadAndPlay(track: Track) {
-        playJob?.cancel()
+    private fun handleTransition(mc: MediaController, item: MediaItem?) {
+        if (item == null) return
+        val track = item.toTrack(registry)
+        val offline = item.isOfflineFile()
         skippedSegments.clear()
-        retriedCurrent = false
         sponsorSegments = emptyList()
-
+        streamInfoForId = null
+        val offlineLabel = if (offline) store.findOffline(track.id)?.qualityLabel?.ifBlank { "Offline" } ?: "Offline" else null
         _ui.value = _ui.value.copy(
             currentTrack = track,
-            isLoading = true,
+            queueIndex = mc.currentMediaItemIndex,
             positionMs = 0L,
             durationMs = track.durationSec * 1000L,
-            qualityLabel = track.qualityLabel,
-            offlinePlaying = false,
+            qualityLabel = offlineLabel ?: track.qualityLabel,
+            offlinePlaying = offline,
             lyrics = null,
             lyricsLines = emptyList(),
             lyricsLoading = store.state.value.settings.lyricsEnabled
@@ -213,95 +230,52 @@ class PlayerController(
                 }
             }
         }
-
-        // Fetch lyrics in parallel if enabled
         if (store.state.value.settings.lyricsEnabled) {
             fetchLyricsFor(track)
         }
+    }
 
-        playJob = scope.launch {
-            val offline = store.findOffline(track.id)
-            val localPath = offline?.localFile
-            if (offline != null && localPath != null) {
-                val uri = File(localPath).toUri()
-                startExoPlayer(track, uri, offline.qualityLabel.ifBlank { "Offline" }, offline = true)
-                store.addHistory(track)
-                prefetchNextAndRadio(track)
-                return@launch
+    fun showToast(msg: String) {
+        _ui.value = _ui.value.copy(toastMessage = msg)
+        scope.launch {
+            delay(2600.milliseconds)
+            if (_ui.value.toastMessage == msg) {
+                _ui.value = _ui.value.copy(toastMessage = null)
             }
-
-            val stream = innerTube.extractAudio(track.id, cookies = store.state.value.settings.ytCookies)
-            if (stream == null) {
-                _ui.value = _ui.value.copy(isLoading = false)
-                val reason = innerTube.lastExtractError.ifBlank { "stream unavailable" }
-                showToast("Could not load audio ($reason)")
-                return@launch
-            }
-
-            sponsorSegments = stream.sponsorSegments
-            val enriched = track.copy(
-                title = track.title.ifBlank { stream.title },
-                channel = track.channel.ifBlank { stream.channel },
-                durationSec = if (stream.durationSec > 0) stream.durationSec else track.durationSec,
-                thumbnail = track.thumbnail.ifBlank { stream.thumbnail },
-                qualityLabel = stream.qualityLabel
-            )
-            store.addHistory(enriched)
-            OpusPlaybackService.activeUserAgent = stream.userAgent
-            startExoPlayer(enriched, stream.audioUrl.toUri(), stream.qualityLabel, offline = false)
-            prefetchNextAndRadio(enriched)
         }
     }
 
-    private fun startExoPlayer(track: Track, uri: Uri, quality: String, offline: Boolean) {
-        val metaBuilder = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.channel)
-        if (track.thumbnail.isNotBlank()) {
-            metaBuilder.setArtworkUri(track.thumbnail.toUri())
+    /** Play a fixed list (playlist, library, search results). Radio keeps going automatically after it ends. */
+    fun playList(tracks: List<Track>, startIndex: Int = 0) {
+        if (tracks.isEmpty()) return
+        val idx = startIndex.coerceIn(0, tracks.lastIndex)
+        val items = tracks.map { t ->
+            registry[t.id] = t
+            t.toMediaItem(store.findOffline(t.id)?.localFile)
         }
-        val item = MediaItem.Builder()
-            .setUri(uri)
-            .setMediaId(track.id)
-            .setMediaMetadata(metaBuilder.build())
-            .build()
-        val mc = controller
-        if (mc == null) {
-            pendingMediaItem = item to Triple(track, quality, offline)
-            return
-        }
-        mc.setMediaItem(item)
-        mc.prepare()
-        mc.play()
         _ui.value = _ui.value.copy(
-            currentTrack = track,
-            isLoading = false,
-            isPlaying = true,
-            qualityLabel = quality,
-            offlinePlaying = offline,
-            durationMs = if (track.durationSec > 0) track.durationSec * 1000L else _ui.value.durationMs
+            queue = tracks,
+            queueIndex = idx,
+            currentTrack = tracks[idx],
+            isLoading = true,
+            positionMs = 0L
         )
+        withController { mc ->
+            mc.setMediaItems(items, idx, 0L)
+            mc.prepare()
+            mc.play()
+        }
     }
 
-    private fun prefetchNextAndRadio(current: Track) {
-        scope.launch(Dispatchers.IO) {
-            val st = _ui.value
-            val next = st.queue.getOrNull(st.queueIndex + 1)
-            if (next != null) {
-                innerTube.extractAudio(next.id, cookies = store.state.value.settings.ytCookies)
-            } else if (st.queue.size <= st.queueIndex + 2) {
-                val radio = innerTube.fetchRadio(current.id, store.state.value.settings.ytCookies, 18)
-                if (radio.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        val curQ = _ui.value.queue
-                        val existingIds = curQ.map { it.id }.toSet()
-                        val toAdd = radio.filterNot { it.id in existingIds }
-                        if (toAdd.isNotEmpty()) {
-                            _ui.value = _ui.value.copy(queue = curQ + toAdd)
-                        }
-                    }
-                }
-            }
+    /** YouTube-Music style: play this song, then an endless radio of similar songs. */
+    fun playRadio(track: Track) = playList(listOf(track), 0)
+
+    fun playQueueIndex(index: Int) {
+        withController { mc ->
+            if (index !in 0 until mc.mediaItemCount) return@withController
+            mc.seekTo(index, 0L)
+            if (mc.playbackState == Player.STATE_IDLE) mc.prepare()
+            mc.play()
         }
     }
 
@@ -326,8 +300,14 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
-        val mc = controller ?: return
-        if (mc.isPlaying) mc.pause() else mc.play()
+        withController { mc ->
+            if (mc.isPlaying) {
+                mc.pause()
+            } else {
+                if (mc.playbackState == Player.STATE_IDLE) mc.prepare()
+                mc.play()
+            }
+        }
     }
 
     fun seekTo(ms: Long) {
@@ -336,45 +316,38 @@ class PlayerController(
     }
 
     fun playNext() {
-        val st = _ui.value
-        if (st.queue.isEmpty()) return
-        val nextIdx = if (st.shuffle && st.queue.size > 1) {
-            (st.queue.indices).filter { it != st.queueIndex }.random()
-        } else {
-            val n = st.queueIndex + 1
-            if (n < st.queue.size) n else if (st.repeatMode == 1) 0 else return
+        withController { mc ->
+            if (mc.hasNextMediaItem()) {
+                mc.seekToNextMediaItem()
+                if (mc.playbackState == Player.STATE_IDLE) mc.prepare()
+                mc.play()
+            } else {
+                showToast("Finding more songs…")
+            }
         }
-        playQueueIndex(nextIdx)
     }
 
     fun playPrev() {
-        val mc = controller
-        if (mc != null && mc.currentPosition > 3500L) {
-            seekTo(0L)
-            return
+        withController { mc ->
+            if (mc.currentPosition > 3500L || !mc.hasPreviousMediaItem()) {
+                mc.seekTo(0L)
+            } else {
+                mc.seekToPreviousMediaItem()
+                mc.play()
+            }
         }
-        val st = _ui.value
-        if (st.queue.isEmpty()) return
-        val prevIdx = (st.queueIndex - 1).coerceAtLeast(0)
-        playQueueIndex(prevIdx)
-    }
-
-    private fun onTrackEnded() {
-        val st = _ui.value
-        if (st.repeatMode == 2 && st.currentTrack != null) {
-            seekTo(0L)
-            controller?.play()
-            return
-        }
-        playNext()
     }
 
     fun toggleShuffle() {
-        _ui.value = _ui.value.copy(shuffle = !_ui.value.shuffle)
+        val next = !_ui.value.shuffle
+        _ui.value = _ui.value.copy(shuffle = next)
+        withController { it.shuffleModeEnabled = next }
     }
 
     fun cycleRepeat() {
-        _ui.value = _ui.value.copy(repeatMode = (_ui.value.repeatMode + 1) % 3)
+        val next = (_ui.value.repeatMode + 1) % 3
+        _ui.value = _ui.value.copy(repeatMode = next)
+        withController { it.repeatMode = repeatFromUi(next) }
     }
 
     fun downloadTrack(track: Track) {
@@ -543,6 +516,8 @@ class PlayerController(
 
     fun release() {
         scope.cancel()
+        // Only detaches the UI; playback keeps running in the service.
+        controller?.removeListener(listener)
         controller?.release()
     }
 }

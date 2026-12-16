@@ -31,8 +31,13 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    /** True when the last checkForUpdate() could not reach GitHub (so "no update" isn't the same as "up to date"). */
+    @Volatile var lastCheckFailed: Boolean = false
+        private set
+
     /** Checks GitHub Releases for a newer Android APK release (tag android-v* or any release with an .apk asset). */
     suspend fun checkForUpdate(): AppUpdateInfo? = withContext(Dispatchers.IO) {
+        lastCheckFailed = false
         try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=15")
@@ -41,8 +46,11 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
                 .build()
 
             val body = http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                resp.body?.string() ?: return@withContext null
+                if (!resp.isSuccessful) {
+                    lastCheckFailed = true
+                    return@withContext null
+                }
+                resp.body?.string() ?: run { lastCheckFailed = true; return@withContext null }
             }
 
             val arr = JSONArray(body)
@@ -81,6 +89,7 @@ class AppUpdater(private val repoOwner: String = "killnbro-ui", private val repo
             }
             null
         } catch (_: Exception) {
+            lastCheckFailed = true
             null
         }
     }

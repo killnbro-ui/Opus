@@ -186,6 +186,7 @@ fun HomeFeedContent(
     onPlayList: (List<Track>, Int) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onRefreshQuickPicks: () -> Unit,
+    onPlayRadio: (Track) -> Unit,
     bottomPadding: androidx.compose.ui.unit.Dp
 ) {
     val colors = LocalOpusColors.current
@@ -225,8 +226,8 @@ fun HomeFeedContent(
                     }
                 }
             }
-            itemsIndexed(quickPicks.take(12)) { idx, t ->
-                TrackRow(t, isCurrent = t.id == currentTrackId) { onPlayList(quickPicks, idx) }
+            items(quickPicks, key = { it.id }) { t ->
+                TrackRow(t, isCurrent = t.id == currentTrackId) { onPlayRadio(t) }
             }
             if (playlists.isNotEmpty()) {
                 item {
